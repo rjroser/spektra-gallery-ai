@@ -1641,8 +1641,79 @@ function helpDialog() {
     ${k(m + '[  /  ' + m + ']', 'Rotate left / right')}${k('Q', 'AI brush: Remove (local) or ✦ Generate (Gemini) · [ ] size · Esc done')}${k('A', 'Toggle full-simulation preview')}
     ${k(m + '⇧E', 'Export')}${k(m + 'O', 'Open folder')}</div>
     <div class="note" style="margin-top:12px">Editing is live on the GPU using a 3D LUT baked from the spektrafilm model (exact color). When you stop for a moment, the full physical simulation (real grain, halation, coupler diffusion) renders in the background and replaces the preview.</div>
-    <div class="actions"><span class="up-ver" style="margin:0">Version ${S.init.version}</span><button data-a="up">Check for updates</button><div class="spacer"></div><button class="primary" data-a="ok">Close</button></div>`,
-  (root, close) => { $('[data-a=ok]', root).onclick = close; $('[data-a=up]', root).onclick = () => { close(); checkUpdates(true); }; });
+    <div class="actions"><span class="up-ver" style="margin:0">Version ${S.init.version}</span><button data-a="up">Check for updates</button><button data-a="tour">Take the tour</button><div class="spacer"></div><button class="primary" data-a="ok">Close</button></div>`,
+  (root, close) => { $('[data-a=ok]', root).onclick = close; $('[data-a=up]', root).onclick = () => { close(); checkUpdates(true); };
+    $('[data-a=tour]', root).onclick = () => { close(); startTour(); }; });
+}
+
+// ------------------------------------------------------------------ first-launch tour
+// Shown once, the first time the app opens. Skip or finish saves TOUR_VERSION as seen in prefs.json;
+// "Take the tour" in the ? window replays it. When an update has major changes, update the steps and raise
+// TOUR_VERSION: everyone sees the tour once more after installing it.
+const TOUR_VERSION = 1;
+const TOUR_STEPS = [
+  { title: 'Welcome to Spektra Gallery AI', text: 'A quick tour of the main buttons. It takes about a minute, and you can skip it at any time.' },
+  { el: '#btn-folder', title: 'Open your photos', text: 'Pick a folder of photos here (⌘O). RAW, TIFF, JPEG and PNG all work, and your original files are never changed. Your recent folders are listed here too.' },
+  { el: '#view-seg', title: 'Library and Develop', text: 'Library shows all your photos as a grid. Develop is where you edit one photo up close. Press G for Library and D for Develop.' },
+  { el: '.filters', title: 'Rate and filter', text: 'Press 1 to 5 to give a photo stars, P to pick it and X to reject it. These menus then show only the photos you want, like 4 stars and up.' },
+  { el: '#left .panel:first-child', title: 'Edit many photos at once', text: 'Copy the look of one photo and Paste it onto all the selected ones. Sync… lets you choose which settings to share.' },
+  { el: '#left .panel.grow', title: 'Presets', text: 'Hover over a preset to preview it on your photo, and click to apply it. The ＋ button saves your current look as a new preset.' },
+  { el: '#right', title: 'Editing controls', text: 'Film stock, exposure, colour, grain and more. Every change is saved automatically. ⌘Z undoes, and the \\ key shows before and after. In Develop, press Q to paint away anything with AI Remove.' },
+  { el: '#btn-export', title: 'Export', text: 'Save finished photos as JPEG, TIFF or PNG (⌘⇧E). Exports run in the background while you keep working.' },
+  { el: '#btn-help', title: 'Forgot a shortcut?', text: 'Click ? or press the ? key for the full list of keyboard shortcuts. You can replay this tour from there too.' },
+];
+function startTour() {
+  if ($('#tour')) return;
+  if (S.view !== 'library') setView('library');
+  $$('.popover').forEach((p) => p.classList.add('hidden'));
+  const root = document.createElement('div'); root.id = 'tour';
+  root.innerHTML = `<div class="tour-shade"></div><div class="tour-spot hidden"></div><div class="tour-card" role="dialog" aria-live="polite">
+    <div class="tour-count"></div><h2></h2><p></p>
+    <div class="actions"><button data-a="skip" class="ghost">Skip tour</button><div class="spacer"></div><button data-a="back">Back</button><button data-a="next" class="primary">Next</button></div></div>`;
+  $('#modal-root').appendChild(root);   // while it is open, the app's own shortcuts are paused
+  const card = $('.tour-card', root), spot = $('.tour-spot', root), shade = $('.tour-shade', root);
+  let i = 0;
+  const finish = () => {
+    root.remove(); document.removeEventListener('keydown', keys, true); window.removeEventListener('resize', show);
+    if (S.init.tour_seen < TOUR_VERSION) { S.init.tour_seen = TOUR_VERSION; api.postJSON('/api/tour', { version: TOUR_VERSION }).catch(() => {}); }
+  };
+  const show = () => {
+    const st = TOUR_STEPS[i];
+    $('.tour-count', card).textContent = `${i + 1} of ${TOUR_STEPS.length}`;
+    $('h2', card).textContent = st.title; $('p', card).textContent = st.text;
+    $('[data-a=back]', card).classList.toggle('hidden', i === 0);
+    $('[data-a=next]', card).textContent = i === 0 ? 'Show me' : i === TOUR_STEPS.length - 1 ? 'Done' : 'Next';
+    $('[data-a=skip]', card).classList.toggle('hidden', i === TOUR_STEPS.length - 1);
+    const t = st.el && $(st.el);
+    const r = t && t.getBoundingClientRect();
+    const W = window.innerWidth, H = window.innerHeight;
+    if (!r || !r.width) {   // nothing to point at: a centred card on a dimmed window
+      spot.classList.add('hidden'); shade.classList.remove('hidden');
+      card.style.left = `${Math.round((W - card.offsetWidth) / 2)}px`; card.style.top = `${Math.round((H - card.offsetHeight) / 2)}px`;
+      return;
+    }
+    shade.classList.add('hidden'); spot.classList.remove('hidden');
+    const pad = 5, x = Math.max(2, r.left - pad), y = Math.max(2, r.top - pad);
+    const w = Math.min(W - 4, r.right + pad) - x, h = Math.min(H - 4, r.bottom + pad) - y;
+    Object.assign(spot.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
+    const cw = card.offsetWidth, ch = card.offsetHeight, gap = 14;
+    let cx, cy;
+    if (y + h + gap + ch < H) { cx = x + w / 2 - cw / 2; cy = y + h + gap; }            // below
+    else if (x + w + gap + cw < W) { cx = x + w + gap; cy = y + h / 2 - ch / 2; }      // right
+    else if (x - gap - cw > 0) { cx = x - gap - cw; cy = y + h / 2 - ch / 2; }          // left
+    else { cx = W / 2 - cw / 2; cy = H / 2 - ch / 2; }
+    card.style.left = `${Math.round(Math.max(10, Math.min(W - cw - 10, cx)))}px`;
+    card.style.top = `${Math.round(Math.max(10, Math.min(H - ch - 10, cy)))}px`;
+  };
+  const go = (d) => { const n = i + d; if (n < 0) return; if (n >= TOUR_STEPS.length) return finish(); i = n; show(); };
+  const keys = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(); }
+    else if (e.key === 'ArrowRight' || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); go(1); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); go(-1); }
+  };
+  $('[data-a=skip]', card).onclick = finish; $('[data-a=back]', card).onclick = () => go(-1); $('[data-a=next]', card).onclick = () => go(1);
+  document.addEventListener('keydown', keys, true); window.addEventListener('resize', show);
+  show(); $('[data-a=next]', card).focus();
 }
 
 // ------------------------------------------------------------------ folders & jobs
@@ -1872,6 +1943,7 @@ async function boot() {
   updateBadge();
   pollLoop();
   $('#btn-update').onclick = updateDialog;
+  if ((S.init.tour_seen || 0) < TOUR_VERSION) setTimeout(startTour, 600);
   setTimeout(() => checkUpdates(false), 3000); setInterval(() => checkUpdates(false), 6 * 3600 * 1000);
 }
 boot();

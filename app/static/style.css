@@ -240,3 +240,15 @@ input[type=range].f-m::-webkit-slider-runnable-track { background: linear-gradie
 #btn-update { color: var(--accent2); border-color: var(--accent2); }
 .up-notes { margin: 10px 0 4px; padding-left: 18px; line-height: 1.55; }
 .up-ver { color: var(--dim, #8d949b); font-size: 12px; margin-top: 12px; }
+
+/* first-launch tour */
+#tour { position: fixed; inset: 0; z-index: 70; }
+#tour .tour-shade { position: absolute; inset: 0; background: rgba(0,0,0,.6); }
+#tour .tour-spot { position: absolute; border-radius: 8px; border: 2px solid var(--accent); box-shadow: 0 0 0 9999px rgba(0,0,0,.6);
+  transition: left .25s, top .25s, width .25s, height .25s; pointer-events: none; }
+#tour .tour-card { position: absolute; width: 330px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  padding: 14px 16px; box-shadow: 0 20px 60px rgba(0,0,0,.6); transition: left .25s, top .25s; }
+#tour .tour-count { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
+#tour h2 { margin: 4px 0 6px; font-size: 15px; }
+#tour p { margin: 0; color: var(--text); line-height: 1.45; user-select: text; }
+#tour .actions { display: flex; gap: 8px; margin-top: 14px; align-items: center; }

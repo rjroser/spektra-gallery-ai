@@ -890,6 +890,7 @@ class Handler(BaseHTTPRequestHandler):
                 "max_export_workers": max_export_workers(),
                 "catalog": self._catalog_payload(cat) if cat else None,
                 "seq": app.seq, "version": UPDATER.current,
+                "tour_seen": int(app.prefs.data.get("tour_seen", 0)),   # newest tour version seen, 0 = none
             })
         if path == "/api/poll":
             since = int(qs.get("since", ["0"])[0])
@@ -1055,6 +1056,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
         if path == "/api/presets":
             app.prefs.data["presets"] = body.get("presets", [])
+            app.prefs.save()
+            return self._json({"ok": True})
+        if path == "/api/tour":   # the first-launch tour was finished or skipped
+            app.prefs.data["tour_seen"] = max(int(app.prefs.data.get("tour_seen", 0)), int(body.get("version", 1)))
             app.prefs.save()
             return self._json({"ok": True})
         if path == "/api/reveal":
