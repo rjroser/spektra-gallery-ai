@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Spektra Gallery AI</string>
+  <key>CFBundleDisplayName</key><string>Spektra Gallery AI</string>
+  <key>CFBundleIdentifier</key><string>local.spektragalleryai.app</string>
+  <key>CFBundleVersion</key><string>1.2</string>
+  <key>CFBundleShortVersionString</key><string>1.2</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleExecutable</key><string>Spektra Gallery AI</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>LSApplicationCategoryType</key><string>public.app-category.photography</string>
+  <key>LSArchitecturePriority</key><array><string>arm64</string></array>
+  <key>NSDesktopFolderUsageDescription</key><string>To open photos you choose from your Desktop.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>To open photos you choose from Documents.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>To open photos you choose from Downloads.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>To open photos you choose from external drives and cards.</string>
+</dict>
+</plist>

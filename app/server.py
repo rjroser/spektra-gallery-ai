@@ -1,0 +1,1158 @@
+"""Spektra Gallery - fast gallery / batch editor on top of spektrafilm.
+
+Run:  python server.py [--port 8765] [--no-browser] [folder]
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures as cf
+import contextlib
+import copy
+import hashlib
+import io
+import json
+import multiprocessing as mp
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.parse
+import webbrowser
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import engine  # noqa: E402
+import flux  # noqa: E402
+import gemini  # noqa: E402
+import updater  # noqa: E402
+import workers  # noqa: E402
+
+APP_DIR = os.path.expanduser("~/Library/Application Support/SpektraGalleryAI")
+ORIG_APP_DIR = os.path.expanduser("~/Library/Application Support/SpektraGallery")
+CACHE_ROOT = os.path.expanduser("~/Library/Caches/SpektraGalleryAI")
+STATIC = os.path.join(HERE, "static")
+os.makedirs(os.path.join(APP_DIR, "catalogs"), exist_ok=True)
+os.makedirs(CACHE_ROOT, exist_ok=True)
+GEN_DIR = os.path.join(APP_DIR, "generated")   # chosen and candidate Gemini fills (kept: edits reference them)
+os.makedirs(GEN_DIR, exist_ok=True)
+
+
+def _sha(s: str, n: int = 16) -> str:
+    return hashlib.sha1(s.encode()).hexdigest()[:n]
+
+
+def _atomic_write_json(path: str, data) -> None:
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, path)
+
+
+def _read_json(path: str, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+# --------------------------------------------------------------------------
+# app state
+
+TOTAL_RAM_GB = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9
+
+
+def make_pool(n: int) -> cf.ProcessPoolExecutor:
+    """Worker pool whose processes exit by themselves if this app quits or crashes."""
+    return cf.ProcessPoolExecutor(max_workers=n, mp_context=mp.get_context("spawn"),
+                                  initializer=workers.init_worker, initargs=(os.getpid(),))
+
+
+def import_workers() -> int:
+    # each import worker peaks around 1-1.5 GB now; leave plenty of room for everything else
+    return max(1, min(4, (os.cpu_count() or 4) - 2, int(TOTAL_RAM_GB // 5)))
+
+
+def max_export_workers() -> int:
+    # a full-resolution full simulation peaks around 5 GB per job
+    return max(1, int(TOTAL_RAM_GB // 7))
+
+
+class Updates:
+    """In-app updates: what is running, what is published, and installing it."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.current = updater.read_version(HERE)
+        self.latest = None      # (manifest, raw, signature)
+        self.installed = None   # version waiting for a restart
+        self.checked = 0.0
+
+    def status(self) -> dict:
+        m = self.latest[0] if self.latest else None
+        newer = bool(m) and updater.vkey(m["version"]) > updater.vkey(self.installed or self.current)
+        return {"current": self.current, "installed": self.installed,
+                "available": m["version"] if newer else None, "notes": m.get("notes", []) if newer else [],
+                "full_download": m.get("download_page", "") if newer and int(m.get("runtime", 1)) > updater.RUNTIME else None}
+
+    def check(self, force: bool = False) -> dict:
+        with self.lock:
+            if force or time.time() - self.checked > 3600:
+                self.latest = updater.fetch_latest()
+                self.checked = time.time()
+            return self.status()
+
+    def install(self) -> dict:
+        with self.lock:
+            st = self.status()
+            if not st["available"]:
+                return st
+            if st["full_download"] is not None:
+                raise ValueError("This update needs a full download of the app.")
+            updater.install(*self.latest)
+            self.installed = st["available"]
+            return self.status()
+
+
+UPDATER = Updates()
+
+
+def restart_app(app) -> None:
+    """Quit (saving the catalog) and reopen the app, which then starts the new version."""
+    bundle = os.environ.get("SPEKTRA_BUNDLE", "")
+    if bundle.endswith(".app"):
+        subprocess.Popen(["/bin/sh", "-c", 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; open "$2"',
+                          "sh", str(os.getpid()), bundle], start_new_session=True)
+
+    def go():
+        time.sleep(0.4)   # let the reply reach the page first
+        if WINDOW is not None:
+            WINDOW.destroy()
+            time.sleep(8)
+        _shutdown(app)
+        os._exit(0)
+    threading.Thread(target=go, daemon=True).start()
+
+
+class Prefs:
+    path = os.path.join(APP_DIR, "prefs.json")
+
+    def __init__(self):
+        if not os.path.exists(self.path):  # first run of the AI edition: bring over presets & recent folders
+            orig = _read_json(os.path.join(ORIG_APP_DIR, "prefs.json"), None)
+            if orig:
+                _atomic_write_json(self.path, {k: orig[k] for k in ("recent", "presets", "export_workers", "last_export") if k in orig})
+        self.data = _read_json(self.path, {"recent": [], "presets": [], "export_workers": 2,
+                                           "last_export": {}})
+        self.lock = threading.Lock()
+
+    def save(self):
+        with self.lock:
+            _atomic_write_json(self.path, self.data)
+
+
+class Catalog:
+    """Per-folder catalog: settings, ratings, flags and cached previews."""
+
+    def __init__(self, folder: str):
+        self.folder = os.path.abspath(folder)
+        key = _sha(self.folder)
+        self.path = os.path.join(APP_DIR, "catalogs", key + ".json")
+        self.cache = os.path.join(CACHE_ROOT, key)
+        os.makedirs(self.cache, exist_ok=True)
+        data = _read_json(self.path, {})
+        self.images: dict[str, dict] = data.get("images", {})
+        self.lock = threading.RLock()
+        self._dirty = False
+        self.scan()
+
+    def prefix(self, iid: str) -> str:
+        return os.path.join(self.cache, iid)
+
+    def scan(self):
+        files = []
+        for name in sorted(os.listdir(self.folder), key=str.lower):
+            if name.startswith("."):
+                continue
+            p = os.path.join(self.folder, name)
+            ext = os.path.splitext(name)[1].lower()
+            if os.path.isfile(p) and ext in engine.ALL_EXT:
+                files.append(name)
+        # prefer RAW over same-named JPEG sidecars
+        stems_with_raw = {os.path.splitext(n)[0].lower() for n in files
+                          if os.path.splitext(n)[1].lower() in engine.RAW_EXT}
+        files = [n for n in files if os.path.splitext(n)[1].lower() in engine.RAW_EXT
+                 or os.path.splitext(n)[0].lower() not in stems_with_raw]
+        with self.lock:
+            by_name = {v["name"]: k for k, v in self.images.items()}
+            seen = set()
+            for name in files:
+                p = os.path.join(self.folder, name)
+                st = os.stat(p)
+                sig = f"{name}|{st.st_size}|{int(st.st_mtime)}"
+                iid = by_name.get(name)
+                if iid is None:
+                    iid = _sha(sig, 12)
+                    self.images[iid] = {"id": iid, "name": name, "sig": sig, "status": "pending",
+                                        "settings": engine.normalize_settings({}), "rating": 0, "flag": 0,
+                                        "mtime": st.st_mtime, "thumb_v": 0}
+                else:
+                    im = self.images[iid]
+                    im["settings"] = engine.normalize_settings(im.get("settings"))
+                    if im.get("sig") != sig or not os.path.exists(self.prefix(iid) + "_preview.npy"):
+                        im["sig"] = sig
+                        im["status"] = "pending"
+                    elif im.get("status") != "ready":
+                        im["status"] = "pending"
+                seen.add(self.images[iid]["id"])
+            for iid in list(self.images):
+                if iid not in seen:
+                    del self.images[iid]
+            self.order = sorted(self.images, key=lambda k: self.images[k]["name"].lower())
+            self._dirty = True
+
+    def public(self, iid: str) -> dict:
+        im = self.images[iid]
+        return {k: im.get(k) for k in ("id", "name", "status", "settings", "rating", "flag", "w", "h",
+                                        "auto_ev", "thumb_v", "error", "src_w", "src_h")}
+
+    def save(self, force=False):
+        with self.lock:
+            if not (self._dirty or force):
+                return
+            data = {"folder": self.folder, "images": self.images}
+            self._dirty = False
+        try:
+            _atomic_write_json(self.path, data)
+        except Exception:
+            self._dirty = True      # e.g. disk full: keep trying, the edits are only in memory
+            raise
+
+    def mark(self):
+        self._dirty = True
+
+
+class App:
+    def __init__(self):
+        self.prefs = Prefs()
+        self.catalog: Catalog | None = None
+        self.seq = 0
+        self.changed: dict[str, int] = {}        # image id -> seq
+        self.cond = threading.Condition()
+        ctx = mp.get_context("spawn")
+        self.preview_pool = make_pool(2)
+        self.export_pool = make_pool(min(int(self.prefs.data.get("export_workers", 2)), max_export_workers()))
+        self.import_pool: cf.ProcessPoolExecutor | None = None
+        self.import_ctx = ctx
+        self.accurate_tokens: dict[str, tuple[int, cf.Future]] = {}
+        self.accurate_lock = threading.Lock()
+        self.thumb_q: "queue.Queue[str]" = queue.Queue()
+        self.thumb_pending: set[str] = set()
+        self.jobs: dict[str, dict] = {}
+        self.heal_locks: dict[str, threading.Lock] = {}
+        self.jobs_lock = threading.Lock()
+        threading.Thread(target=self._thumb_loop, daemon=True).start()
+        threading.Thread(target=self._save_loop, daemon=True).start()
+        # warm worker processes (imports + numba JIT) in the background
+        for _ in range(2):
+            self.preview_pool.submit(workers.warmup)
+        threading.Thread(target=lambda: engine.bake_lut(engine.normalize_settings({})), daemon=True).start()
+        # load the AI Remove model now (~3 s) so the first stroke doesn't wait for it
+        threading.Thread(target=self._warm_lama, daemon=True).start()
+
+    @staticmethod
+    def _warm_lama():
+        try:
+            engine._lama_session()
+        except Exception:  # noqa: BLE001  (model missing: reported when the tool is used)
+            pass
+
+    # -- change feed -------------------------------------------------------
+    def bump(self, iid: str):
+        with self.cond:
+            self.seq += 1
+            self.changed[iid] = self.seq
+            self.cond.notify_all()
+
+    def bump_jobs(self):
+        with self.cond:
+            self.seq += 1
+            self.cond.notify_all()
+
+    # -- folders -------------------------------------------------------------
+    def open_folder(self, folder: str):
+        folder = os.path.abspath(os.path.expanduser(folder))
+        if not os.path.isdir(folder):
+            raise ValueError(f"Not a folder: {folder}")
+        if self.catalog:
+            self.catalog.save(force=True)
+        cat = Catalog(folder)
+        self.catalog = cat
+        with self.cond:
+            self.changed.clear()
+            self.seq += 1
+        rec = [f for f in self.prefs.data.get("recent", []) if f != folder]
+        self.prefs.data["recent"] = [folder] + rec[:9]
+        self.prefs.save()
+        pending = [iid for iid in cat.order if cat.images[iid]["status"] != "ready"]
+        for iid in cat.order:
+            if cat.images[iid]["status"] == "ready" and not os.path.exists(cat.prefix(iid) + "_thumb.jpg"):
+                self.queue_thumb(iid)
+        if pending:
+            self._start_import(cat, pending)
+        return cat
+
+    def _start_import(self, cat: Catalog, ids: list[str]):
+        n = import_workers()
+        pool = make_pool(n)
+        self.import_pool = pool
+        remaining = {"n": len(ids)}
+        broken: list[str] = []      # lost because some file crashed a worker: retried in isolation
+
+        def finished():
+            pool.shutdown(wait=False)
+            if broken:
+                self._import_isolated(cat, sorted(broken, key=cat.order.index), n)
+
+        def done(iid, fut):
+            im = cat.images.get(iid)
+            if im is not None:
+                try:
+                    self._import_ready(cat, iid, fut.result())
+                except cf.BrokenExecutor:
+                    broken.append(iid)
+                except Exception as e:  # noqa: BLE001
+                    self._import_failed(cat, iid, f"{type(e).__name__}: {e}")
+            remaining["n"] -= 1
+            if remaining["n"] == 0:
+                # on its own thread: a broken pool reports here while holding the lock shutdown() needs
+                threading.Thread(target=finished, daemon=True).start()
+
+        for iid in ids:
+            im = cat.images[iid]
+            im["status"] = "importing"
+            try:
+                fut = pool.submit(workers.import_one, os.path.join(cat.folder, im["name"]), cat.prefix(iid))
+            except cf.BrokenExecutor as e:      # a worker already crashed while we were still queueing
+                fut = cf.Future()
+                fut.set_exception(e)
+            fut.add_done_callback(lambda f, iid=iid: done(iid, f))
+            self.bump(iid)
+
+    def _import_ready(self, cat: Catalog, iid: str, meta: dict):
+        im = cat.images[iid]
+        with cat.lock:
+            im.update(meta)
+            im["status"] = "ready"
+            im.pop("error", None)
+            cat.mark()
+        self.queue_thumb(iid)
+
+    def _import_failed(self, cat: Catalog, iid: str, msg: str):
+        cat.images[iid]["status"] = "error"
+        cat.images[iid]["error"] = msg
+        cat.mark()
+        self.bump(iid)
+
+    def _import_isolated(self, cat: Catalog, ids: list[str], n: int):
+        """Finish an import after a worker crash: one photo at a time per worker process, so a file
+        that crashes the RAW decoder only fails itself."""
+        todo: "queue.Queue[str]" = queue.Queue()
+        for iid in ids:
+            todo.put(iid)
+
+        def run():
+            pool = make_pool(1)
+            while self.catalog is cat:
+                try:
+                    iid = todo.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    src = os.path.join(cat.folder, cat.images[iid]["name"])
+                    self._import_ready(cat, iid, pool.submit(workers.import_one, src, cat.prefix(iid)).result())
+                except cf.BrokenExecutor:
+                    self._import_failed(cat, iid, "This file crashes the RAW decoder (it may be damaged)")
+                    pool.shutdown(wait=False)
+                    pool = make_pool(1)
+                except Exception as e:  # noqa: BLE001
+                    self._import_failed(cat, iid, f"{type(e).__name__}: {e}")
+            pool.shutdown(wait=False)
+
+        for _ in range(n):
+            threading.Thread(target=run, daemon=True).start()
+
+    # -- thumbnails ------------------------------------------------------------
+    def queue_thumb(self, iid: str):
+        if iid in self.thumb_pending:
+            return
+        self.thumb_pending.add(iid)
+        self.thumb_q.put(iid)
+
+    def _thumb_loop(self):
+        from PIL import Image
+        while True:
+            iid = self.thumb_q.get()
+            self.thumb_pending.discard(iid)
+            cat = self.catalog
+            if cat is None or iid not in cat.images:
+                continue
+            im = cat.images[iid]
+            if im.get("status") != "ready":
+                continue
+            try:
+                small = np.load(self.variant_prefix(cat, iid, im["settings"].get("heal")) + "_thumb.npy")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    out = engine.render_thumb(small, engine.normalize_settings(im["settings"]), im.get("auto_ev", 0.0))
+                tmp = cat.prefix(iid) + "_thumb.tmp.jpg"
+                Image.fromarray(engine.to_uint8(out)).save(tmp, "JPEG", quality=88)
+                os.replace(tmp, cat.prefix(iid) + "_thumb.jpg")
+                im["thumb_v"] = int(im.get("thumb_v", 0)) + 1
+                cat.mark()
+            except Exception:
+                with contextlib.suppress(Exception):
+                    traceback.print_exc()
+            self.bump(iid)
+
+    def _save_loop(self):
+        while True:
+            time.sleep(1.0)
+            try:
+                if self.catalog:
+                    self.catalog.save()
+            except Exception:
+                with contextlib.suppress(Exception):   # the log can fail too when the disk is full
+                    traceback.print_exc()
+
+    # -- settings ---------------------------------------------------------------
+    def update_settings(self, body: dict) -> dict:
+        cat = self._cat()
+        out = {}
+        with cat.lock:
+            if "settings_by_id" in body:
+                items = body["settings_by_id"].items()
+                for iid, s in items:
+                    if iid in cat.images:
+                        cat.images[iid]["settings"] = engine.normalize_settings(s)
+                        out[iid] = cat.images[iid]["settings"]
+            else:
+                patch = body.get("patch", {})
+                for iid in body.get("ids", []):
+                    if iid in cat.images:
+                        s = cat.images[iid]["settings"]
+                        for k, v in patch.items():
+                            if k in engine.DEFAULTS:
+                                s[k] = copy.deepcopy(v)
+                        cat.images[iid]["settings"] = engine.normalize_settings(s)
+                        out[iid] = cat.images[iid]["settings"]
+            cat.mark()
+        for iid in out:
+            self.queue_thumb(iid)
+            self.bump(iid)
+        return {"settings": out}
+
+    def update_meta(self, body: dict):
+        cat = self._cat()
+        with cat.lock:
+            for iid in body.get("ids", []):
+                im = cat.images.get(iid)
+                if not im:
+                    continue
+                for k in ("rating", "flag"):
+                    if k in body:
+                        im[k] = int(body[k])
+                self.bump(iid)
+            cat.mark()
+        return {"ok": True}
+
+    # -- AI remove: healed variants of the cached previews ---------------------
+    def variant_prefix(self, cat: Catalog, iid: str, heal) -> str:
+        """Cache prefix for this image with the given removals applied (built on first use)."""
+        heal = engine._clean_heal(heal)
+        base = cat.prefix(iid)
+        if not heal:
+            return base
+        vp = f"{base}_h{engine.heal_hash(heal)}"
+        if os.path.exists(vp + "_halo.npy"):
+            return vp
+        with self.heal_locks.setdefault(iid, threading.Lock()):
+            if not os.path.exists(vp + "_halo.npy"):
+                # incremental: start from the longest already-built prefix of these removals, so a
+                # new stroke only runs the AI once instead of re-running every earlier stroke
+                start, src = 0, base
+                for k in range(len(heal) - 1, 0, -1):
+                    pk = f"{base}_h{engine.heal_hash(heal[:k])}"
+                    if os.path.exists(pk + "_halo.npy"):
+                        start, src = k, pk
+                        break
+                prev = np.load(src + "_preview.npy").astype(np.float32)
+                healed = engine.apply_heal(prev, heal[start:])
+                np.save(vp + "_preview.npy", healed.astype(np.float16))
+                np.save(vp + "_thumb.npy", engine.resize_long(healed, engine.THUMB_LONG).astype(np.float32))
+                np.save(vp + "_halo.npy", engine.halo_source(healed).astype(np.float16))
+        return vp
+
+    # -- generative fill (Gemini) ----------------------------------------------
+    def gen_status(self) -> dict:
+        d = self.prefs.data
+        g_ok, f_ok = bool(gemini.get_key()), bool(flux.get_key())
+        provider = d.get("gen_provider") or ("flux" if f_ok and not g_ok else "gemini")
+        return {"provider": provider, "configured": f_ok if provider == "flux" else g_ok,
+                "gemini_configured": g_ok, "flux_configured": f_ok,
+                "model": d.get("gemini_model", gemini.DEFAULT_MODEL),
+                "variations": int(d.get("gemini_variations", 3)), "models": d.get("gemini_models", []),
+                "labels": {**gemini.MODEL_LABELS, flux.MODEL: flux.LABEL}, "flux_model": flux.MODEL,
+                "from_env": bool(os.environ.get("GEMINI_API_KEY")), "flux_from_env": bool(os.environ.get("BFL_API_KEY"))}
+
+    def gen_set_flux_key(self, key: str) -> dict:
+        flux.check_key(key)          # validates via the credits endpoint, spends nothing
+        flux.set_key(key)
+        if not gemini.get_key():
+            self.prefs.data["gen_provider"] = "flux"
+            self.prefs.save()
+        return self.gen_status()
+
+    def gen_set_key(self, key: str) -> dict:
+        models = gemini.list_image_models(key.strip())   # validates the key before saving it
+        gemini.set_key(key)
+        self.prefs.data["gemini_models"] = models
+        if models and self.prefs.data.get("gemini_model") not in models:
+            self.prefs.data["gemini_model"] = models[0]
+        self.prefs.save()
+        return self.gen_status()
+
+    def genfill(self, body: dict) -> dict:
+        import base64
+        import uuid
+        from PIL import Image
+        provider = self.gen_status()["provider"]
+        key = flux.get_key() if provider == "flux" else gemini.get_key()
+        if not key:
+            name = "FLUX (Black Forest Labs)" if provider == "flux" else "Gemini"
+            raise ValueError(f"Add your {name} API key first (AI Remove → ⚙︎ AI services).")
+        cat = self._cat()
+        iid = body["id"]
+        stroke = engine._clean_heal([body["stroke"]])[0]
+        prompt = str(body.get("prompt", ""))[:500]
+        n = max(1, min(4, int(body.get("n") or self.prefs.data.get("gemini_variations", 3))))
+        model = flux.MODEL if provider == "flux" else (body.get("model") or self.prefs.data.get("gemini_model", gemini.DEFAULT_MODEL))
+        base = self.variant_prefix(cat, iid, body.get("base_heal") or [])
+        lin = np.load(base + "_preview.npy").astype(np.float32)
+        H, W = lin.shape[:2]
+        box = engine.gen_box(stroke, H, W)
+        photo, mask, scale = engine.gen_inputs(lin, stroke, box)
+        text = gemini.fill_prompt(prompt)
+        results, errors = [None] * n, []
+
+        def one(i):
+            try:
+                if provider == "flux":
+                    results[i] = flux.fill(key, prompt, photo, mask)
+                else:
+                    results[i] = gemini.edit_image(key, model, text, [photo, mask])
+            except Exception as e:  # noqa: BLE001
+                errors.append(str(e))
+        threads = [threading.Thread(target=one, args=(i,)) for i in range(n)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=240)
+        cands = []
+        for data in results:
+            if not data:
+                continue
+            try:
+                im = Image.open(io.BytesIO(data)).convert("RGB")
+            except Exception:
+                errors.append("Gemini returned an unreadable image")
+                continue
+            if im.size != (engine.GEN_SIZE, engine.GEN_SIZE):
+                im = im.resize((engine.GEN_SIZE, engine.GEN_SIZE), Image.LANCZOS)
+            path = os.path.join(GEN_DIR, f"{iid}_{uuid.uuid4().hex[:12]}.png")
+            im.save(path, "PNG")
+            th = io.BytesIO(); im.resize((240, 240), Image.LANCZOS).save(th, "JPEG", quality=85)
+            cands.append({"asset": path, "thumb": "data:image/jpeg;base64," + base64.b64encode(th.getvalue()).decode()})
+        if not cands:
+            raise ValueError(errors[0] if errors else "Gemini didn't return an image.")
+        entry = {"type": "gen", "pts": stroke["pts"], "r": stroke["r"], "prompt": prompt, "box": box,
+                 "scale": scale, "model": model}
+        return {"entry": entry, "candidates": cands, "errors": errors[:3]}
+
+    def _cat(self) -> Catalog:
+        if not self.catalog:
+            raise ValueError("No folder open")
+        return self.catalog
+
+    # -- accurate preview ---------------------------------------------------------
+    def accurate(self, body: dict) -> bytes | None:
+        cat = self._cat()
+        iid = body["id"]
+        im = cat.images[iid]
+        long_edge = int(min(max(int(body.get("long_edge", 1400)), 256), engine.PREVIEW_LONG))
+        with self.accurate_lock:
+            prev = self.accurate_tokens.get(iid)
+            token = (prev[0] + 1) if prev else 1
+            if prev:
+                prev[1].cancel()
+            # cancel queued renders of other images too - the user moved on
+            for other, (_, f) in list(self.accurate_tokens.items()):
+                if other != iid:
+                    f.cancel()
+            heal_src = (body.get("settings") or im["settings"]).get("heal")
+            args = (workers.accurate_preview, self.variant_prefix(cat, iid, heal_src) + "_preview.npy",
+                    body.get("settings") or im["settings"], im.get("auto_ev", 0.0), long_edge)
+            try:
+                fut = self.preview_pool.submit(*args)
+            except cf.process.BrokenProcessPool:  # a worker crashed (e.g. out of memory): start fresh
+                self.preview_pool = make_pool(2)
+                fut = self.preview_pool.submit(*args)
+            self.accurate_tokens[iid] = (token, fut)
+        try:
+            data = fut.result(timeout=180)
+        except cf.CancelledError:
+            return None
+        with self.accurate_lock:
+            cur = self.accurate_tokens.get(iid)
+            if cur and cur[0] != token:
+                return None
+        return data
+
+    # -- export ------------------------------------------------------------------
+    def export(self, body: dict) -> dict:
+        cat = self._cat()
+        ids = [i for i in body.get("ids", []) if i in cat.images and cat.images[i]["status"] == "ready"]
+        if not ids:
+            raise ValueError("Nothing to export")
+        fmt = body.get("format", "jpg")
+        ext = {"jpg": ".jpg", "tif16": ".tif", "tif8": ".tif", "png": ".png"}[fmt]
+        out_dir = os.path.expanduser(body.get("out_dir") or os.path.join(cat.folder, "Spektra Exports"))
+        opts = {"mode": body.get("mode", "full"), "format": fmt, "quality": int(body.get("quality", 92)),
+                "long_edge": int(body["long_edge"]) if body.get("long_edge") else None}
+        suffix = body.get("suffix", "")
+        jid = _sha(f"{time.time()}{ids}", 8)
+        job = {"id": jid, "total": len(ids), "done": 0, "failed": 0, "items": {}, "out_dir": out_dir,
+               "started": time.time(), "mode": opts["mode"], "finished": None, "cancelled": False}
+        futures = {}
+        for iid in ids:
+            im = cat.images[iid]
+            stem = os.path.splitext(im["name"])[0]
+            out_path = os.path.join(out_dir, f"{stem}{suffix}{ext}")
+            job["items"][iid] = {"name": im["name"], "status": "queued"}
+            eargs = (workers.export_one, os.path.join(cat.folder, im["name"]),
+                     copy.deepcopy(im["settings"]), im.get("auto_ev", 0.0), out_path, opts)
+            try:
+                fut = self.export_pool.submit(*eargs)
+            except cf.process.BrokenProcessPool:
+                self.export_pool = make_pool(min(int(self.prefs.data.get("export_workers", 2)), max_export_workers()))
+                fut = self.export_pool.submit(*eargs)
+            futures[iid] = fut
+
+            def cb(f, iid=iid):
+                it = job["items"][iid]
+                try:
+                    r = f.result()
+                    it.update(status="done", **r)
+                    job["done"] += 1
+                except cf.CancelledError:
+                    it["status"] = "cancelled"
+                    job["failed"] += 1
+                except Exception as e:  # noqa: BLE001
+                    it.update(status="error", error=f"{type(e).__name__}: {e}")
+                    job["failed"] += 1
+                if job["done"] + job["failed"] >= job["total"]:
+                    job["finished"] = time.time()
+                self.bump_jobs()
+            fut.add_done_callback(cb)
+        job["_futures"] = futures
+        with self.jobs_lock:
+            self.jobs[jid] = job
+        self.prefs.data["last_export"] = {k: body.get(k) for k in ("mode", "format", "quality", "long_edge",
+                                                                    "out_dir", "suffix")}
+        self.prefs.save()
+        self.bump_jobs()
+        return {"job": jid}
+
+    def cancel_job(self, jid: str):
+        job = self.jobs.get(jid)
+        if job:
+            job["cancelled"] = True
+            for f in job["_futures"].values():
+                f.cancel()
+        self.bump_jobs()
+
+    def jobs_public(self):
+        with self.jobs_lock:
+            out = []
+            for j in self.jobs.values():
+                d = {k: v for k, v in j.items() if not k.startswith("_")}
+                running = sum(1 for f in j["_futures"].values() if f.running())
+                d["running"] = running
+                out.append(d)
+            return sorted(out, key=lambda j: -j["started"])
+
+    def set_export_workers(self, n: int):
+        n = max(1, min(max_export_workers(), int(n)))
+        self.prefs.data["export_workers"] = n
+        self.prefs.save()
+        old = self.export_pool
+        self.export_pool = make_pool(n)
+        old.shutdown(wait=False, cancel_futures=False)
+
+
+APPSTATE: App | None = None
+
+
+# --------------------------------------------------------------------------
+# HTTP
+
+def _lut_bytes(lut: np.ndarray) -> bytes:
+    # WebGL 3D texture order: x (r) fastest, then y (g), then z (b)
+    return np.ascontiguousarray(np.transpose(lut, (2, 1, 0, 3))).astype(np.float16).tobytes()
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "SpektraGalleryAI/1.0"
+
+    def log_message(self, fmt, *args):  # quiet
+        pass
+
+    # helpers
+    def _send(self, code, body: bytes, ctype="application/json", headers=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (headers or {}).items():
+            self.send_header(k, str(v))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, obj, code=200):
+        self._send(code, json.dumps(obj).encode())
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(n) or b"{}") if n else {}
+
+    def _file(self, path, ctype):
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except FileNotFoundError:
+            return self._send(404, b"not found", "text/plain")
+        self._send(200, data, ctype)
+
+    def do_GET(self):
+        try:
+            self._get()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            self._json({"error": str(e)}, 500)
+
+    def do_POST(self):
+        try:
+            self._post()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            self._json({"error": str(e)}, 400)
+
+    def _get(self):
+        app = APPSTATE
+        u = urllib.parse.urlparse(self.path)
+        path, qs = u.path, urllib.parse.parse_qs(u.query)
+        if path in ("/", "/index.html"):
+            return self._file(os.path.join(STATIC, "index.html"), "text/html; charset=utf-8")
+        if path.startswith("/static/"):
+            name = os.path.normpath(path[len("/static/"):])
+            if name.startswith(".."):
+                return self._send(403, b"", "text/plain")
+            ctype = {"js": "text/javascript", "css": "text/css", "svg": "image/svg+xml",
+                     "png": "image/png"}.get(name.rsplit(".", 1)[-1], "application/octet-stream")
+            return self._file(os.path.join(STATIC, name), ctype + ("; charset=utf-8" if "text" in ctype else ""))
+        if path == "/api/init":
+            cat = app.catalog
+            updater.mark_started(HERE)   # the engine and page loaded: this version works
+            return self._json({
+                "stocks": engine.list_stocks(), "defaults": engine.DEFAULTS, "groups": engine.GROUPS,
+                "lut_keys": engine.LUT_KEYS, "adv_schema": engine.adv_schema(), "formats": {k: v[0] for k, v in engine.FILM_FORMATS.items()},
+                "consts": {"LUT_N": engine.LUT_N, "EV_LO": engine.EV_LO, "EV_SPAN": engine.EV_SPAN},
+                "recent": app.prefs.data.get("recent", []), "presets": app.prefs.data.get("presets", []),
+                "last_export": app.prefs.data.get("last_export", {}),
+                "export_workers": min(app.prefs.data.get("export_workers", 2), max_export_workers()),
+                "max_export_workers": max_export_workers(),
+                "catalog": self._catalog_payload(cat) if cat else None,
+                "seq": app.seq, "version": UPDATER.current,
+            })
+        if path == "/api/poll":
+            since = int(qs.get("since", ["0"])[0])
+            with app.cond:
+                if app.seq <= since:
+                    app.cond.wait(timeout=20)
+                seq = app.seq
+                ids = [i for i, s in app.changed.items() if s > since]
+            cat = app.catalog
+            imgs = [cat.public(i) for i in ids if cat and i in cat.images]
+            return self._json({"seq": seq, "images": imgs, "jobs": app.jobs_public(),
+                               "folder": cat.folder if cat else None})
+        if path == "/api/adv-defaults":
+            film, prt = qs.get("film", [""])[0], qs.get("print", [""])[0]
+            return self._json(engine.adv_defaults(film, prt))
+        if path.startswith("/api/thumb/"):
+            iid = path.rsplit("/", 1)[-1]
+            cat = app._cat()
+            p = cat.prefix(iid) + "_thumb.jpg"
+            try:
+                with open(p, "rb") as f:
+                    data = f.read()
+            except FileNotFoundError:
+                return self._send(404, b"", "text/plain")
+            return self._send(200, data, "image/jpeg", {"Cache-Control": "max-age=31536000"})
+        if path.startswith("/api/preview/") or path.startswith("/api/halo/"):
+            kind = "preview" if path.startswith("/api/preview/") else "halo"
+            iid = path.rsplit("/", 1)[-1]
+            cat = app._cat()
+            h = qs.get("h", [""])[0]
+            pre = cat.prefix(iid) + (f"_h{h}" if h and all(c in "0123456789abcdef" for c in h) else "")
+            if not os.path.exists(pre + f"_{kind}.npy"):
+                return self._json({"error": "removal not built yet"}, 409)
+            arr = np.load(pre + f"_{kind}.npy")
+            return self._send(200, np.ascontiguousarray(arr, dtype=np.float16).tobytes(), "application/octet-stream",
+                              {"X-W": arr.shape[1], "X-H": arr.shape[0]})
+        return self._send(404, b"not found", "text/plain")
+
+    def _catalog_payload(self, cat: Catalog):
+        return {"folder": cat.folder, "images": [cat.public(i) for i in cat.order]}
+
+    def _post(self):
+        app = APPSTATE
+        path = urllib.parse.urlparse(self.path).path
+        body = self._body()
+        if path == "/api/pick-folder":
+            return self._json({"path": pick_folder()})
+        if path == "/api/open":
+            cat = app.open_folder(body["path"])
+            return self._json({"catalog": self._catalog_payload(cat), "recent": app.prefs.data["recent"],
+                               "seq": app.seq})
+        if path == "/api/update/check":
+            try:
+                return self._json(UPDATER.check(bool(body.get("force"))))
+            except Exception as e:  # noqa: BLE001  (offline, or nothing published yet)
+                return self._json({**UPDATER.status(), "error": str(e)})
+        if path == "/api/update/install":
+            try:
+                return self._json(UPDATER.install())
+            except Exception as e:  # noqa: BLE001
+                return self._json({"error": str(e)}, 400)
+        if path == "/api/update/restart":
+            if any(not j["finished"] for j in app.jobs_public()):
+                return self._json({"error": "Exports are still running. Restart when they finish."}, 400)
+            restart_app(app)
+            return self._json({"ok": True})
+        if path == "/api/rescan":
+            cat = app._cat()
+            return self._json({"catalog": self._catalog_payload(app.open_folder(cat.folder))})
+        if path == "/api/gen/status":
+            return self._json(app.gen_status())
+        if path == "/api/gen/key":
+            if body.get("delete"):
+                gemini.delete_key()
+                return self._json(app.gen_status())
+            try:
+                return self._json(app.gen_set_key(str(body.get("key", ""))))
+            except gemini.GeminiError as e:
+                return self._json({"error": str(e)}, 400)
+        if path == "/api/gen/flux-credits":
+            key = flux.get_key()
+            if not key:
+                return self._json({"credits": None})
+            try:
+                return self._json({"credits": flux.check_key(key)})
+            except flux.FluxError as e:
+                return self._json({"credits": None, "error": str(e)})
+        if path == "/api/gen/flux-key":
+            if body.get("delete"):
+                flux.delete_key()
+                return self._json(app.gen_status())
+            try:
+                return self._json(app.gen_set_flux_key(str(body.get("key", ""))))
+            except flux.FluxError as e:
+                return self._json({"error": str(e)}, 400)
+        if path == "/api/gen/settings":
+            if body.get("model"):
+                app.prefs.data["gemini_model"] = str(body["model"])[:80]
+            if body.get("variations"):
+                app.prefs.data["gemini_variations"] = max(1, min(4, int(body["variations"])))
+            if body.get("provider") in ("gemini", "flux"):
+                app.prefs.data["gen_provider"] = body["provider"]
+            app.prefs.save()
+            return self._json(app.gen_status())
+        if path == "/api/genfill":
+            try:
+                return self._json(app.genfill(body))
+            except (gemini.GeminiError, flux.FluxError, ValueError) as e:
+                return self._json({"error": str(e)}, 400)
+        if path == "/api/open-url":
+            if body.get("url") in ("https://aistudio.google.com/apikey", "https://aistudio.google.com/usage",
+                                   "https://dashboard.bfl.ai", "https://bfl.ai/pricing",
+                                   "https://ai.google.dev/gemini-api/docs/pricing"):
+                subprocess.run(["open", body["url"]])
+            return self._json({"ok": True})
+        if path == "/api/heal":
+            cat = app._cat()
+            t = time.time()
+            heal = engine._clean_heal(body.get("heal"))
+            app.variant_prefix(cat, body["id"], heal)
+            return self._json({"h": engine.heal_hash(heal) if heal else "", "ms": int((time.time() - t) * 1000)})
+        if path == "/api/lut":
+            s = engine.normalize_settings(body.get("settings"))
+            t = time.time()
+            with contextlib.redirect_stdout(io.StringIO()):
+                key, lut = engine.bake_lut(s)
+            return self._send(200, _lut_bytes(lut), "application/octet-stream",
+                              {"X-N": engine.LUT_N, "X-Key": key, "X-Ms": int((time.time() - t) * 1000)})
+        if path == "/api/settings":
+            return self._json(app.update_settings(body))
+        if path == "/api/meta":
+            return self._json(app.update_meta(body))
+        if path == "/api/autowb":
+            # per-photo auto white balance, measured on the cached linear thumbnail
+            cat = app._cat()
+            out = {}
+            for iid in list(body.get("ids") or [])[:10000]:
+                pth = cat.prefix(iid) + "_thumb.npy"
+                if iid not in cat.images or not os.path.exists(pth):
+                    continue
+                try:
+                    temp, tint = engine.auto_white_balance(np.load(pth))
+                except Exception:  # noqa: BLE001
+                    continue
+                out[iid] = {"temp": temp, "tint": tint}
+            return self._json({"wb": out})
+        if path == "/api/accurate":
+            data = app.accurate(body)
+            if data is None:
+                return self._send(204, b"", "text/plain")
+            return self._send(200, data, "image/jpeg")
+        if path == "/api/export":
+            return self._json(app.export(body))
+        if path == "/api/export/cancel":
+            app.cancel_job(body["job"])
+            return self._json({"ok": True})
+        if path == "/api/export/workers":
+            app.set_export_workers(body["n"])
+            return self._json({"ok": True})
+        if path == "/api/presets":
+            app.prefs.data["presets"] = body.get("presets", [])
+            app.prefs.save()
+            return self._json({"ok": True})
+        if path == "/api/reveal":
+            p = body.get("path")
+            if p and os.path.exists(p):
+                subprocess.run(["open", "-R", p] if os.path.isfile(p) else ["open", p])
+            return self._json({"ok": True})
+        return self._send(404, b"not found", "text/plain")
+
+
+# --------------------------------------------------------------------------
+# native window (pywebview / WKWebView)
+
+WINDOW = None
+ICON = os.path.join(HERE, "static", "AppIcon.icns")
+
+
+def pick_folder() -> str | None:
+    if WINDOW is not None:
+        import webview
+        kind = getattr(getattr(webview, "FileDialog", None), "FOLDER", None) or webview.FOLDER_DIALOG
+        r = WINDOW.create_file_dialog(kind)
+        return (r[0] if isinstance(r, (list, tuple)) else r) if r else None
+    script = 'POSIX path of (choose folder with prompt "Choose a folder of photos")'
+    r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def _patch_cocoa_keys():
+    """pywebview swallows ⌘V/⌘A/⌘Z before the page sees them; let the page handle them.
+
+    Text fields still get copy/paste/select-all through the Edit menu when the page doesn't
+    claim the shortcut. Only ⌘Q and ⌘W stay native.
+    """
+    try:
+        import AppKit
+        import objc
+        from webview.platforms.cocoa import BrowserView
+        host = BrowserView.WebKitHost
+
+        def keyDown_(self, event):
+            if event.modifierFlags() & AppKit.NSCommandKeyMask:
+                ch = event.charactersIgnoringModifiers()
+                if ch == "q":
+                    BrowserView.app.terminate_(self)
+                    return
+                if ch == "w":
+                    self.window().performClose_(event)
+                    return
+            objc.super(host, self).keyDown_(event)
+
+        objc.classAddMethods(host, [objc.selector(keyDown_, selector=b"keyDown:", signature=b"v@:@")])
+    except Exception:
+        traceback.print_exc()
+
+
+def _set_app_identity():
+    """Show "Spektra Gallery" (not "Python") in the menu bar and Dock."""
+    try:
+        from Foundation import NSBundle
+        info = NSBundle.mainBundle().localizedInfoDictionary() or NSBundle.mainBundle().infoDictionary()
+        info["CFBundleName"] = "Spektra Gallery AI"
+        info["CFBundleDisplayName"] = "Spektra Gallery AI"
+    except Exception:
+        pass
+
+
+def _set_dock_icon():
+    try:
+        import AppKit
+        from PyObjCTools import AppHelper
+
+        def go():
+            img = AppKit.NSImage.alloc().initWithContentsOfFile_(ICON)
+            if img:
+                AppKit.NSApplication.sharedApplication().setApplicationIconImage_(img)
+        AppHelper.callAfter(go)
+    except Exception:
+        pass
+
+
+def run_window(url: str, app: "App | None", on_ready=None):
+    global WINDOW
+    import webview
+    _set_app_identity()
+    _patch_cocoa_keys()
+    win = webview.create_window("Spektra Gallery AI", url, width=1480, height=940, min_size=(1000, 640),
+                                background_color="#161718", text_select=True)
+    WINDOW = win
+    state = {"warned": 0.0}
+
+    def on_closing():
+        busy = app is not None and any(not j["finished"] for j in app.jobs_public())
+        if busy and time.time() - state["warned"] > 8:
+            state["warned"] = time.time()
+            threading.Thread(target=lambda: win.evaluate_js(
+                "toast('Exports are still running — close the window again to quit and cancel them', 6000)"),
+                daemon=True).start()
+            return False
+        return True
+
+    win.events.closing += on_closing
+
+    def started():
+        _set_dock_icon()
+        if on_ready:
+            on_ready(win)
+
+    os.makedirs(os.path.join(APP_DIR, "webview"), exist_ok=True)
+    webview.start(started, private_mode=False, storage_path=os.path.join(APP_DIR, "webview"))
+
+
+def _shutdown(app: "App | None"):
+    if app is None:
+        return
+    try:
+        if app.catalog:
+            app.catalog.save(force=True)
+    except Exception:
+        traceback.print_exc()
+    for pool in [app.preview_pool, app.export_pool, app.import_pool]:
+        if pool is None:
+            continue
+        for p in list(getattr(pool, "_processes", {}).values()):
+            try:
+                p.terminate()
+            except Exception:
+                pass
+
+
+def main():
+    global APPSTATE
+    ap = argparse.ArgumentParser()
+    ap.add_argument("folder", nargs="?")
+    ap.add_argument("--port", type=int, default=8775)
+    ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--window", action="store_true", help="open in a native app window instead of the browser")
+    args = ap.parse_args()
+    import socket
+    import urllib.request
+    port = args.port
+    for port in range(args.port, args.port + 20):
+        with socket.socket() as sock:
+            if sock.connect_ex(("127.0.0.1", port)) != 0:
+                break  # free
+        try:  # something is listening: is it already Spektra Gallery?
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/init", timeout=3) as r:
+                if r.headers.get("Server", "").startswith("SpektraGalleryAI"):
+                    url = f"http://127.0.0.1:{port}/"
+                    print(f"Spektra Gallery AI is already running at {url} - opening it.", flush=True)
+                    if args.folder:
+                        urllib.request.urlopen(urllib.request.Request(
+                            url + "api/open", data=json.dumps({"path": args.folder}).encode(),
+                            headers={"Content-Type": "application/json"}), timeout=30).read()
+                    if args.window:
+                        run_window(url, None)
+                    elif not args.no_browser:
+                        webbrowser.open(url)
+                    return
+        except Exception:
+            pass
+    else:
+        sys.exit("No free port found for Spektra Gallery.")
+    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    srv.daemon_threads = True
+    print("Loading film engine…", flush=True)
+    import spektrafilm  # noqa: F401  - import once here; concurrent first imports from threads can deadlock
+    engine.list_stocks()
+    APPSTATE = App()
+    folder = args.folder
+    if not folder:  # reopen the last folder, like Lightroom reopens its catalog
+        folder = next((f for f in APPSTATE.prefs.data.get("recent", []) if os.path.isdir(f)), None)
+    if folder:
+        try:
+            APPSTATE.open_folder(folder)
+        except Exception:
+            traceback.print_exc()
+    url = f"http://127.0.0.1:{port}/"
+    print(f"Spektra Gallery AI running at {url}  (Ctrl+C to quit)", flush=True)
+    if args.window:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            run_window(url, APPSTATE)
+        finally:
+            _shutdown(APPSTATE)
+            os._exit(0)
+    if not args.no_browser:
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if APPSTATE.catalog:
+            APPSTATE.catalog.save(force=True)
+
+
+if __name__ == "__main__":
+    mp.freeze_support()
+    main()

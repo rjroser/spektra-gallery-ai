@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spektra Gallery AI</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header id="top">
+  <div class="brand"><span class="dot"></span>Spektra Gallery <span class="ai-tag">AI</span></div>
+  <button id="btn-folder" class="folder" title="Open folder (⌘O)"><span id="folder-name">Open a folder…</span> ▾</button>
+  <div class="seg" id="view-seg">
+    <button data-view="library" class="on" title="Library (G)">Library</button>
+    <button data-view="develop" title="Develop (D)">Develop</button>
+  </div>
+  <div class="filters">
+    <select id="f-rating" title="Minimum rating">
+      <option value="0">All ratings</option><option value="1">★ 1+</option><option value="2">★ 2+</option>
+      <option value="3">★ 3+</option><option value="4">★ 4+</option><option value="5">★ 5</option>
+    </select>
+    <select id="f-flag" title="Flag filter">
+      <option value="all">Any flag</option><option value="picked">Picked</option>
+      <option value="norejects">Hide rejected</option><option value="rejected">Rejected</option>
+    </select>
+    <input id="f-text" type="search" placeholder="Filter by name">
+  </div>
+  <div class="spacer"></div>
+  <button id="btn-jobs" class="ghost hidden" title="Export queue"><span class="spin"></span><span id="jobs-label">Exporting</span></button>
+  <button id="btn-update" class="ghost hidden" title="A new version is ready">Update available</button>
+  <button id="btn-export" class="primary" title="Export (⌘⇧E)">Export…</button>
+  <button id="btn-help" class="ghost" title="Shortcuts (?)">?</button>
+</header>
+
+<div id="folder-menu" class="popover hidden"></div>
+<div id="jobs-pop" class="popover hidden"></div>
+
+<main id="main">
+  <aside id="left">
+    <section class="panel">
+      <h3>Batch</h3>
+      <div class="sel-info" id="sel-info">No selection</div>
+      <div class="btn-row">
+        <button id="b-copy" title="Copy settings (⌘C)">Copy</button>
+        <button id="b-paste" title="Paste settings to selection (⌘V)">Paste</button>
+        <button id="b-sync" title="Sync active photo's settings to selection (⌘⇧S)">Sync…</button>
+      </div>
+      <div class="btn-row">
+        <button id="b-prev" title="Paste previous photo's settings (⌘⌥V)">Previous</button>
+        <button id="b-reset" title="Reset selection (⌘⇧R)">Reset</button>
+      </div>
+      <label class="check" title="When several photos are selected, every edit is applied to all of them"><input type="checkbox" id="auto-sync"> Auto sync edits to selection</label>
+    </section>
+    <section class="panel grow">
+      <h3>Presets <button class="mini" id="b-save-preset" title="Save current settings as preset">＋</button></h3>
+      <div class="hint">Hover to preview on the active photo. Click to apply to the selection.</div>
+      <div id="presets"></div>
+    </section>
+  </aside>
+
+  <section id="center">
+    <div id="library" class="view">
+      <div id="grid"></div>
+      <div id="empty" class="empty">
+        <div class="empty-card">
+          <h2>Open a folder of photos</h2>
+          <p>RAW (via LibRaw), linear float TIFF/EXR, or JPEG/PNG/TIFF.</p>
+          <button class="primary" id="btn-empty-open">Choose folder…</button>
+          <div id="empty-recent"></div>
+        </div>
+      </div>
+      <div class="lib-bar">
+        <span id="count"></span>
+        <div class="spacer"></div>
+        <label>Size <input type="range" id="thumb-size" min="120" max="420" value="200"></label>
+      </div>
+    </div>
+
+    <div id="develop" class="view hidden">
+      <div id="viewer">
+        <canvas id="gl"></canvas>
+        <img id="accurate" class="hidden" alt="">
+        <img id="placeholder" class="hidden" alt="">
+        <canvas id="heal-ui" class="hidden"></canvas>
+        <div id="crop-ui" class="hidden">
+          <div id="crop-box"><div class="thirds"></div>
+            <span class="h nw" data-h="nw"></span><span class="h ne" data-h="ne"></span>
+            <span class="h sw" data-h="sw"></span><span class="h se" data-h="se"></span>
+            <span class="h n" data-h="n"></span><span class="h s" data-h="s"></span>
+            <span class="h w" data-h="w"></span><span class="h e" data-h="e"></span>
+          </div>
+        </div>
+        <div id="badge" class="badge">GPU preview</div>
+        <div id="zoom-label" class="badge right">Fit</div>
+        <div id="before-label" class="badge center hidden">Before</div>
+      </div>
+      <div id="filmstrip"></div>
+    </div>
+  </section>
+
+  <aside id="right">
+    <section class="panel hist-panel">
+      <canvas id="hist" width="280" height="90"></canvas>
+      <div class="meta-line" id="meta-line"></div>
+    </section>
+    <div id="controls"></div>
+  </aside>
+</main>
+
+<div id="modal-root"></div>
+<div id="toast" class="toast hidden"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

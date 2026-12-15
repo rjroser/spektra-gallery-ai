@@ -1,0 +1,21 @@
+Spektra Gallery: changes to the spektrafilm B&W profiles
+=========================================================
+
+Source: https://github.com/andreavolpato/spektrafilm (branch "experimental", profiles dated
+2026-07-07): kodak_doublex.json, kodak_trix.json, kodak_2302.json, unmodified in ./source.
+Profiles © Andrea Volpato, licensed CC BY-SA 4.0 (see SPEKTRAFILM_LICENSE.txt). The derived
+profiles below are distributed under the same license.
+
+At load time, bwstocks.py derives these profiles from the source files:
+
+* One development time is selected per variant:
+  Double-X 5222: 5, 6.5 (default), 9, 12 min. Print Film 2302: 2, 5 (default), 9 min.
+  Tri-X Reversal 7266: its single curve.
+* The single-channel data are copied to three identical layers so the profiles run on the
+  released spektrafilm 0.3.4 engine. Only layer 1 carries the (flat) spectral density;
+  layers 2 and 3 are developed but contribute no density.
+* density_curves_layers are rescaled so they sum to density_curves at every exposure.
+* NaN log-sensitivity values become -10 (no sensitivity). The Hanatos 2025 adaptation data
+  are left empty and the adaptation is turned off for these stocks.
+* midscale_neutral_density = base density + the curve's density at log exposure 0.
+* "stock", "name" and "target_print" are renamed for the variants; development_time is dropped.

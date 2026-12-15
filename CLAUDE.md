@@ -1,0 +1,25 @@
+# Spektra Gallery AI: how to change it and publish an update
+
+- `app/` is the source of truth for the editor. Edit it here, never inside an installed .app.
+- Every installed copy reads `updates/latest.json` from the `main` branch. Pushing it releases to all users,
+  so publish only when the owner says to.
+- The private signing key is on the owner's Mac, in `Documents/Spektra Gallery Updates/PRIVATE - do not share`.
+  Never copy it here, print it or commit it. Sign on the Mac.
+
+## Publish an update
+1. Change `app/`, and test it.
+2. `python3 publish.py prepare --src app --out updates --version X.Y --note "Plain-language change"`
+3. Copy `updates/pending.json` to the Mac's `Documents/Spektra Gallery Updates/` folder and, in that folder, run
+   `python3 publish.py sign --key "PRIVATE - do not share/update-signing-key.txt" pending.json`
+4. `python3 publish.py finish --src app --out updates SIGNATURE` (refuses a wrong signature)
+5. Commit `app/` and `updates/`, and push to `main`. GitHub can take about 5 minutes to serve it.
+
+`boot.py` and `updater.py` live only in the .app and are not changed by updates. Changing them, adding a Python
+library or changing the model needs a new full build (`build/build.sh`), a higher `RUNTIME` in `updater.py`, and
+`--runtime N` on updates that depend on it.
+
+## Full build
+`build/build.sh` was run on Linux: macOS arm64 wheels from PyPI, CPython 3.13 for macOS from the owner's uv install,
+a small C launcher compiled with zig, and an ad-hoc signature from `rcodesign`. Paths at its top are from that session
+and need adjusting. The LaMa model (`app/models/lama_fp32.onnx`, 208 MB) isn't in this repository; it comes from
+https://huggingface.co/Carve/LaMa-ONNX and is also inside the installed .app.
