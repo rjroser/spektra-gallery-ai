@@ -14,6 +14,8 @@ import json
 import multiprocessing as mp
 import os
 import queue
+import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -159,6 +161,83 @@ class Prefs:
             _atomic_write_json(self.path, self.data)
 
 
+class PreviewCache:
+    """Keeps the previews in ~/Library/Caches from growing without limit.
+
+    Each folder of photos has its own cache directory, rebuilt from the originals when it is missing.
+    Only those directories are ever removed, and never the one for the folder that is open.
+    """
+    LIMIT = 15_000_000_000          # bytes, for all folders together
+    MAX_AGE = 30 * 86400            # seconds since the folder was last open
+    NAME = re.compile(r"[0-9a-f]{16}")
+
+    def __init__(self, root: str = CACHE_ROOT):
+        self.root = root
+        self.lock = threading.RLock()   # held while a folder opens, so its cache can't vanish midway
+        self.busy: set[str] = set()     # caches an import is still writing to
+
+    @staticmethod
+    def touch(cache: str) -> None:
+        with open(os.path.join(cache, ".used"), "w"):
+            pass
+
+    def folders(self) -> list[dict]:
+        out = []
+        for e in os.scandir(self.root):
+            if not self.NAME.fullmatch(e.name) or not e.is_dir(follow_symlinks=False):
+                continue
+            size = 0
+            try:
+                for f in os.scandir(e.path):
+                    size += f.stat(follow_symlinks=False).st_size
+            except OSError:
+                continue
+            try:
+                used = os.stat(os.path.join(e.path, ".used")).st_mtime
+            except OSError:     # from before this file existed
+                used = e.stat().st_mtime
+            out.append({"path": e.path, "size": size, "used": used})
+        return sorted(out, key=lambda d: d["used"])
+
+    def _remove(self, path: str, current) -> bool:
+        with self.lock:
+            if path == current() or path in self.busy:
+                return False
+            gone = os.path.join(self.root, f".removing-{os.path.basename(path)}-{time.time_ns()}")
+            try:
+                os.rename(path, gone)
+            except OSError:
+                return False
+        shutil.rmtree(gone, ignore_errors=True)
+        return True
+
+    def tidy(self, current) -> int:
+        """Remove caches not used for a month, then the least recently used ones over the limit."""
+        for e in os.scandir(self.root):     # left over if the app quit while removing
+            if e.name.startswith(".removing-"):
+                shutil.rmtree(e.path, ignore_errors=True)
+        items, freed, now = self.folders(), 0, time.time()
+        total = sum(d["size"] for d in items)
+        for d in items:
+            if (now - d["used"] > self.MAX_AGE or total > self.LIMIT) and self._remove(d["path"], current):
+                total -= d["size"]
+                freed += d["size"]
+        if freed:
+            print(f"Removed {freed / 1e9:.1f} GB of old previews", flush=True)
+        return freed
+
+    def clear(self, current) -> int:
+        return sum(d["size"] for d in self.folders() if self._remove(d["path"], current))
+
+    def usage(self, current) -> dict:
+        items = self.folders()
+        here = sum(d["size"] for d in items if d["path"] == current())
+        return {"open": here, "other": sum(d["size"] for d in items) - here}
+
+
+CACHE = PreviewCache()
+
+
 class Catalog:
     """Per-folder catalog: settings, ratings, flags and cached previews."""
 
@@ -168,6 +247,7 @@ class Catalog:
         self.path = os.path.join(APP_DIR, "catalogs", key + ".json")
         self.cache = os.path.join(CACHE_ROOT, key)
         os.makedirs(self.cache, exist_ok=True)
+        CACHE.touch(self.cache)
         data = _read_json(self.path, {})
         self.images: dict[str, dict] = data.get("images", {})
         self.lock = threading.RLock()
@@ -261,6 +341,7 @@ class App:
         self.jobs_lock = threading.Lock()
         threading.Thread(target=self._thumb_loop, daemon=True).start()
         threading.Thread(target=self._save_loop, daemon=True).start()
+        threading.Thread(target=self._tidy_cache, daemon=True).start()
         # warm worker processes (imports + numba JIT) in the background
         for _ in range(2):
             self.preview_pool.submit(workers.warmup)
@@ -288,14 +369,25 @@ class App:
             self.cond.notify_all()
 
     # -- folders -------------------------------------------------------------
+    def cache_dir(self) -> str | None:
+        return self.catalog.cache if self.catalog else None
+
+    def _tidy_cache(self):
+        time.sleep(15)      # after startup work, and after the last folder has reopened
+        try:
+            CACHE.tidy(self.cache_dir)
+        except Exception:
+            traceback.print_exc()
+
     def open_folder(self, folder: str):
         folder = os.path.abspath(os.path.expanduser(folder))
         if not os.path.isdir(folder):
             raise ValueError(f"Not a folder: {folder}")
         if self.catalog:
             self.catalog.save(force=True)
-        cat = Catalog(folder)
-        self.catalog = cat
+        with CACHE.lock:
+            cat = Catalog(folder)
+            self.catalog = cat
         with self.cond:
             self.changed.clear()
             self.seq += 1
@@ -314,6 +406,7 @@ class App:
         n = import_workers()
         pool = make_pool(n)
         self.import_pool = pool
+        CACHE.busy.add(cat.cache)
         remaining = {"n": len(ids)}
         broken: list[str] = []      # lost because some file crashed a worker: retried in isolation
 
@@ -321,6 +414,8 @@ class App:
             pool.shutdown(wait=False)
             if broken:
                 self._import_isolated(cat, sorted(broken, key=cat.order.index), n)
+            else:
+                CACHE.busy.discard(cat.cache)
 
         def done(iid, fut):
             im = cat.images.get(iid)
@@ -807,6 +902,8 @@ class Handler(BaseHTTPRequestHandler):
             imgs = [cat.public(i) for i in ids if cat and i in cat.images]
             return self._json({"seq": seq, "images": imgs, "jobs": app.jobs_public(),
                                "folder": cat.folder if cat else None})
+        if path == "/api/cache":
+            return self._json(CACHE.usage(app.cache_dir))
         if path == "/api/adv-defaults":
             film, prt = qs.get("film", [""])[0], qs.get("print", [""])[0]
             return self._json(engine.adv_defaults(film, prt))
@@ -846,6 +943,8 @@ class Handler(BaseHTTPRequestHandler):
             cat = app.open_folder(body["path"])
             return self._json({"catalog": self._catalog_payload(cat), "recent": app.prefs.data["recent"],
                                "seq": app.seq})
+        if path == "/api/cache/clear":
+            return self._json({"freed": CACHE.clear(app.cache_dir), **CACHE.usage(app.cache_dir)})
         if path == "/api/update/check":
             try:
                 return self._json(UPDATER.check(bool(body.get("force"))))

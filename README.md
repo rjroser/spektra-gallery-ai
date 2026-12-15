@@ -24,7 +24,9 @@ publisher's key. An update that fails to start twice is skipped and the previous
   (grain, halation, DIR-coupler diffusion, glare, sharpening) runs at screen size in a worker process and replaces the
   preview. The badge shows "✓ Full simulation". Press `A` to turn this off.
 * **Import once.** RAWs are demosaiced at half size, then cached as linear previews and thumbnails in
-  `~/Library/Caches/SpektraGalleryAI`.
+  `~/Library/Caches/SpektraGalleryAI`. When the app opens, previews unused for 30 days are removed, then the least
+  recently used ones until the total is under 15 GB. The open folder is always kept. To clear them by hand, click the
+  folder name > **Clear previews…**.
 
 ## Lightroom-style workflow
 Library grid, filmstrip, star ratings (0–5), pick/reject (P/X/U), filters, copy/paste (⌘C / ⌘⇧C / ⌘V),

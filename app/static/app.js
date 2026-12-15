@@ -1674,7 +1674,8 @@ function folderMenu() {
   if (!m.classList.contains('hidden')) return m.classList.add('hidden');
   const r = S.init.recent || [];
   m.innerHTML = `<div class="item" data-a="open">Open folder…  <span style="color:var(--dim)">⌘O</span></div>${S.folder ? '<div class="item" data-a="rescan">Rescan current folder</div><div class="item" data-a="reveal">Show in Finder</div>' : ''}
-    ${r.length ? '<div class="sep"></div><div class="label">Recent</div>' + r.map((p) => `<div class="item" data-p="${p}" title="${p}">${p}</div>`).join('') : ''}`;
+    ${r.length ? '<div class="sep"></div><div class="label">Recent</div>' + r.map((p) => `<div class="item" data-p="${p}" title="${p}">${p}</div>`).join('') : ''}
+    <div class="sep"></div><div class="item" data-a="previews">Clear previews…</div>`;
   const b = $('#btn-folder').getBoundingClientRect(); m.style.left = b.left + 'px';
   m.classList.remove('hidden');
   $$('.item', m).forEach((el) => (el.onclick = async () => {
@@ -1682,8 +1683,28 @@ function folderMenu() {
     if (el.dataset.a === 'open') openFolder();
     else if (el.dataset.a === 'rescan') { const r2 = await api.postJSON('/api/rescan'); loadCatalog(r2.catalog); }
     else if (el.dataset.a === 'reveal') api.postJSON('/api/reveal', { path: S.folder });
+    else if (el.dataset.a === 'previews') previewsDialog();
     else openFolder(el.dataset.p);
   }));
+}
+const gb = (n) => (n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.round(n / 1e6) + ' MB');
+async function previewsDialog() {
+  let u; try { u = await api.get('/api/cache'); } catch (e) { return toast(e.message, 4000); }
+  const none = u.other < 1e6;
+  modal(`<h2>Clear previews</h2>
+    <p>${none ? 'There are no previews from other folders to clear.' : `Previews from other folders use <b>${gb(u.other)}</b>.`}${u.open ? ` The open folder uses ${gb(u.open)}, which is kept while you work in it.` : ''}</p>
+    <p style="color:var(--dim)">Your photos and edits aren't touched. Previews are made again when you reopen a folder.
+      Ones unused for 30 days are cleared automatically, and so are the oldest when they pass 15 GB in total.</p>
+    <div class="actions"><button data-a="cancel">${none ? 'Close' : 'Cancel'}</button>${none ? '' : `<button class="primary" data-a="ok">Clear ${gb(u.other)}</button>`}</div>`,
+  (root, close) => {
+    $('[data-a=cancel]', root).onclick = close;
+    const ok = $('[data-a=ok]', root); if (!ok) return;
+    ok.onclick = async () => {
+      ok.disabled = true; ok.textContent = 'Clearing…';
+      try { const x = await api.postJSON('/api/cache/clear', {}); close(); toast(`Cleared ${gb(x.freed)}`, 3500); }
+      catch (e) { close(); toast(e.message, 4000); }
+    };
+  });
 }
 function showJobs(open) {
   const pop = $('#jobs-pop');
