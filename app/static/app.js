@@ -1647,8 +1647,10 @@ function helpDialog() {
 }
 
 // ------------------------------------------------------------------ first-launch tour
-// Shown once, the first time the app opens (also once after updating to the version that added it).
-// Skip or finish marks it as seen in prefs.json; "Take the tour" in the ? window replays it.
+// Shown once, the first time the app opens. Skip or finish saves TOUR_VERSION as seen in prefs.json;
+// "Take the tour" in the ? window replays it. When an update has major changes, update the steps and raise
+// TOUR_VERSION: everyone sees the tour once more after installing it.
+const TOUR_VERSION = 1;
 const TOUR_STEPS = [
   { title: 'Welcome to Spektra Gallery AI', text: 'A quick tour of the main buttons. It takes about a minute, and you can skip it at any time.' },
   { el: '#btn-folder', title: 'Open your photos', text: 'Pick a folder of photos here (⌘O). RAW, TIFF, JPEG and PNG all work, and your original files are never changed. Your recent folders are listed here too.' },
@@ -1673,7 +1675,7 @@ function startTour() {
   let i = 0;
   const finish = () => {
     root.remove(); document.removeEventListener('keydown', keys, true); window.removeEventListener('resize', show);
-    if (!S.init.tour_seen) { S.init.tour_seen = true; api.postJSON('/api/tour', { seen: true }).catch(() => {}); }
+    if (S.init.tour_seen < TOUR_VERSION) { S.init.tour_seen = TOUR_VERSION; api.postJSON('/api/tour', { version: TOUR_VERSION }).catch(() => {}); }
   };
   const show = () => {
     const st = TOUR_STEPS[i];
@@ -1941,7 +1943,7 @@ async function boot() {
   updateBadge();
   pollLoop();
   $('#btn-update').onclick = updateDialog;
-  if (!S.init.tour_seen) setTimeout(startTour, 600);
+  if ((S.init.tour_seen || 0) < TOUR_VERSION) setTimeout(startTour, 600);
   setTimeout(() => checkUpdates(false), 3000); setInterval(() => checkUpdates(false), 6 * 3600 * 1000);
 }
 boot();

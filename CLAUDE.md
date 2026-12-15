@@ -18,6 +18,10 @@
 library or changing the model needs a new full build (`build/build.sh`), a higher `RUNTIME` in `updater.py`, and
 `--runtime N` on updates that depend on it.
 
+## First-launch tour
+`TOUR_VERSION` in `app/static/app.js` controls the welcome tour. The owner wants it to pop up again after
+updates with major changes: for such an update, update `TOUR_STEPS` and raise `TOUR_VERSION` by one.
+
 ## Full build
 `build/build.sh` was run on Linux: macOS arm64 wheels from PyPI, CPython 3.13 for macOS from the owner's uv install,
 a small C launcher compiled with zig, and an ad-hoc signature from `rcodesign`. Paths at its top are from that session
