@@ -1601,15 +1601,15 @@ function exportDialog() {
   modal(`<h2>Export</h2>
     <div class="mrow"><span>Photos</span><select id="x-scope"><option value="sel" ${sel.length ? '' : 'disabled'}>Selected (${sel.length})</option><option value="all" ${sel.length ? '' : 'selected'}>All shown (${all.length})</option></select></div>
     <div class="mrow"><span>Render</span><div class="radio">
-      <label><input type="radio" name="x-mode" value="full" ${le.mode !== 'fast' ? 'checked' : ''}><span>Full spektrafilm simulation<small>Physical grain, halation, coupler diffusion, glare and scanner sharpening. Slowest; runs in parallel.</small></span></label>
+      <label><input type="radio" name="x-mode" value="full" ${le.mode !== 'fast' ? 'checked' : ''}><span>Full spektrafilm simulation<small>Physical grain, halation, coupler diffusion, glare and scanner sharpening. Slowest; uses every performance core.</small></span></label>
       <label><input type="radio" name="x-mode" value="fast" ${le.mode === 'fast' ? 'checked' : ''}><span>Fast (LUT)<small>Exact spektrafilm color via the 3D LUT, approximate grain/halation. Seconds per photo.</small></span></label></div></div>
     <div class="mrow"><span>Format</span><select id="x-fmt"><option value="jpg">JPEG</option><option value="tif16">TIFF 16-bit</option><option value="tif8">TIFF 8-bit</option><option value="png">PNG</option></select></div>
     <div class="mrow" id="x-qrow"><span>JPEG quality</span><input type="number" id="x-q" min="50" max="100" value="${le.quality || 92}"></div>
     <div class="mrow"><span>Size</span><select id="x-size"><option value="">Full resolution</option><option value="6000">Long edge 6000 px</option><option value="4000">Long edge 4000 px</option><option value="3000">Long edge 3000 px</option><option value="2048">Long edge 2048 px</option><option value="1600">Long edge 1600 px</option></select></div>
     <div class="mrow"><span>Folder</span><div style="display:flex;gap:6px"><input type="text" id="x-dir" placeholder="${S.folder}/Spektra Exports" value="${le.out_dir || ''}"><button id="x-pick">Choose…</button></div></div>
     <div class="mrow"><span>File suffix</span><input type="text" id="x-suf" value="${le.suffix ?? ''}" placeholder="e.g. _portra"></div>
-    <div class="mrow"><span>Parallel jobs</span><select id="x-w">${[1, 2, 3, 4].filter((n) => n <= (S.init.max_export_workers || 4)).map((n) => `<option ${n === S.init.export_workers ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
-    <div class="note">Each full-resolution full-simulation job needs about 5 GB of RAM, so the choices are limited to what fits in your Mac's memory.</div>
+    <div class="mrow"><span>Processor cores</span><select id="x-w"><option value="">All available (${S.init.max_export_workers || 1})</option>${Array.from({ length: Math.max(0, (S.init.max_export_workers || 1) - 1) }, (_, i) => i + 1).map((n) => `<option value="${n}" ${n === S.init.export_cores ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+    <div class="note">Exports use your Mac's performance cores, as many as its memory allows. Each photo is split into tiles that are rendered at the same time, so even a single photo exports quickly. Choose fewer cores to keep the Mac more responsive while exporting.</div>
     <div class="actions"><button data-a="cancel">Cancel</button><button class="primary" data-a="ok">Export</button></div>`, (root, close) => {
     $('#x-fmt', root).value = le.format || 'jpg'; $('#x-size', root).value = le.long_edge ? String(le.long_edge) : '';
     const fq = () => $('#x-qrow', root).classList.toggle('hidden', $('#x-fmt', root).value !== 'jpg'); fq(); $('#x-fmt', root).onchange = fq;
@@ -1617,8 +1617,8 @@ function exportDialog() {
     $('[data-a=cancel]', root).onclick = close;
     $('[data-a=ok]', root).onclick = async () => {
       const ids = $('#x-scope', root).value === 'sel' ? sel : all;
-      const w = +$('#x-w', root).value;
-      if (w !== S.init.export_workers) { await api.postJSON('/api/export/workers', { n: w }); S.init.export_workers = w; }
+      const w = +$('#x-w', root).value || null;
+      if (w !== (S.init.export_cores || null)) { await api.postJSON('/api/export/workers', { n: w }); S.init.export_cores = w; }
       const body = { ids, mode: $('input[name=x-mode]:checked', root).value, format: $('#x-fmt', root).value, quality: +$('#x-q', root).value,
         long_edge: $('#x-size', root).value ? +$('#x-size', root).value : null, out_dir: $('#x-dir', root).value.trim() || null, suffix: $('#x-suf', root).value };
       try { await api.postJSON('/api/export', body); S.init.last_export = body; close(); toast(`Exporting ${ids.length} photo${ids.length > 1 ? 's' : ''}…`); showJobs(true); }
@@ -1793,7 +1793,7 @@ function showJobs(open) {
     const el = (j.finished || Date.now() / 1000) - j.started;
     const per = j.done ? el / j.done : null;
     const eta = !j.finished && per ? ` · ~${Math.max(1, Math.round((per * (j.total - j.done - j.failed)) / 60))} min left` : '';
-    const items = Object.values(j.items).map((it) => `<div class="${it.status === 'done' ? 'ok' : it.status === 'error' ? 'err' : ''}">${it.status === 'done' ? '✓' : it.status === 'error' ? '✕' : '·'} ${it.name}${it.seconds ? ` (${it.seconds}s)` : ''}${it.error ? ' — ' + it.error : ''}</div>`).join('');
+    const items = Object.values(j.items).map((it) => `<div class="${it.status === 'done' ? 'ok' : it.status === 'error' ? 'err' : ''}">${it.status === 'done' ? '✓' : it.status === 'error' ? '✕' : '·'} ${it.name}${it.seconds ? ` (${it.seconds}s)` : ''}${it.status === 'running' && it.tiles ? ` (${Math.round((100 * (it.tiles_done || 0)) / it.tiles)}%)` : ''}${it.error ? ' — ' + it.error : ''}</div>`).join('');
     return `<div class="job"><div class="row"><b>${j.mode === 'fast' ? 'Fast' : 'Full simulation'}</b><span style="color:var(--dim)">${j.done}/${j.total}${j.failed ? `, ${j.failed} failed` : ''}${eta}</span><div class="spacer"></div>
       ${j.finished ? `<button data-reveal="${j.out_dir}">Show</button>` : `<button data-cancel="${j.id}">Cancel</button>`}</div>
       <div class="bar"><i style="width:${pct}%"></i></div><div class="items">${items}</div></div>`;

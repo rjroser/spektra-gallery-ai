@@ -83,9 +83,30 @@ def import_workers() -> int:
     return max(1, min(4, (os.cpu_count() or 4) - 2, int(TOTAL_RAM_GB // 5)))
 
 
+def performance_cores() -> int:
+    """Performance cores of the Apple chip (the efficiency cores are left for the app itself)."""
+    try:
+        n = int(subprocess.run(["sysctl", "-n", "hw.perflevel0.physicalcpu"], capture_output=True, text=True,
+                               timeout=5).stdout.strip())
+        if n > 0:
+            return n
+    except Exception:  # noqa: BLE001  (not macOS, or an Intel Mac)
+        pass
+    return max(1, (os.cpu_count() or 2) - 2)
+
+
+PERF_CORES = performance_cores()
+EXPORT_GB_PER_CORE = 3.0   # one export process at its peak: a 1792 px simulation tile, or a decode
+
+
 def max_export_workers() -> int:
-    # a full-resolution full simulation peaks around 5 GB per job
-    return max(1, int(TOTAL_RAM_GB // 7))
+    """How many export processes fit: one per performance core, as far as memory allows."""
+    return max(1, min(PERF_CORES, int((TOTAL_RAM_GB - 6) // EXPORT_GB_PER_CORE)))
+
+
+def export_workers(prefs: "Prefs") -> int:
+    n = prefs.data.get("export_cores")   # None: automatic (all that fit)
+    return max_export_workers() if not n else max(1, min(max_export_workers(), int(n)))
 
 
 class Updates:
@@ -151,9 +172,8 @@ class Prefs:
         if not os.path.exists(self.path):  # first run of the AI edition: bring over presets & recent folders
             orig = _read_json(os.path.join(ORIG_APP_DIR, "prefs.json"), None)
             if orig:
-                _atomic_write_json(self.path, {k: orig[k] for k in ("recent", "presets", "export_workers", "last_export") if k in orig})
-        self.data = _read_json(self.path, {"recent": [], "presets": [], "export_workers": 2,
-                                           "last_export": {}})
+                _atomic_write_json(self.path, {k: orig[k] for k in ("recent", "presets", "last_export") if k in orig})
+        self.data = _read_json(self.path, {"recent": [], "presets": [], "last_export": {}})
         self.lock = threading.Lock()
 
     def save(self):
@@ -329,7 +349,8 @@ class App:
         self.cond = threading.Condition()
         ctx = mp.get_context("spawn")
         self.preview_pool = make_pool(2)
-        self.export_pool = make_pool(min(int(self.prefs.data.get("export_workers", 2)), max_export_workers()))
+        self.export_pool = make_pool(export_workers(self.prefs))
+        self.exports = Exporter(self)
         self.import_pool: cf.ProcessPoolExecutor | None = None
         self.import_ctx = ctx
         self.accurate_tokens: dict[str, tuple[int, cf.Future]] = {}
@@ -735,40 +756,15 @@ class App:
         jid = _sha(f"{time.time()}{ids}", 8)
         job = {"id": jid, "total": len(ids), "done": 0, "failed": 0, "items": {}, "out_dir": out_dir,
                "started": time.time(), "mode": opts["mode"], "finished": None, "cancelled": False}
-        futures = {}
         for iid in ids:
             im = cat.images[iid]
             stem = os.path.splitext(im["name"])[0]
-            out_path = os.path.join(out_dir, f"{stem}{suffix}{ext}")
             job["items"][iid] = {"name": im["name"], "status": "queued"}
-            eargs = (workers.export_one, os.path.join(cat.folder, im["name"]),
-                     copy.deepcopy(im["settings"]), im.get("auto_ev", 0.0), out_path, opts)
-            try:
-                fut = self.export_pool.submit(*eargs)
-            except cf.process.BrokenProcessPool:
-                self.export_pool = make_pool(min(int(self.prefs.data.get("export_workers", 2)), max_export_workers()))
-                fut = self.export_pool.submit(*eargs)
-            futures[iid] = fut
-
-            def cb(f, iid=iid):
-                it = job["items"][iid]
-                try:
-                    r = f.result()
-                    it.update(status="done", **r)
-                    job["done"] += 1
-                except cf.CancelledError:
-                    it["status"] = "cancelled"
-                    job["failed"] += 1
-                except Exception as e:  # noqa: BLE001
-                    it.update(status="error", error=f"{type(e).__name__}: {e}")
-                    job["failed"] += 1
-                if job["done"] + job["failed"] >= job["total"]:
-                    job["finished"] = time.time()
-                self.bump_jobs()
-            fut.add_done_callback(cb)
-        job["_futures"] = futures
+            self.exports.add(job, iid, os.path.join(cat.folder, im["name"]), copy.deepcopy(im["settings"]),
+                             im.get("auto_ev", 0.0), os.path.join(out_dir, f"{stem}{suffix}{ext}"), opts)
         with self.jobs_lock:
             self.jobs[jid] = job
+        self.exports.pump()
         self.prefs.data["last_export"] = {k: body.get(k) for k in ("mode", "format", "quality", "long_edge",
                                                                     "out_dir", "suffix")}
         self.prefs.save()
@@ -779,8 +775,7 @@ class App:
         job = self.jobs.get(jid)
         if job:
             job["cancelled"] = True
-            for f in job["_futures"].values():
-                f.cancel()
+            self.exports.cancel(job)
         self.bump_jobs()
 
     def jobs_public(self):
@@ -788,18 +783,151 @@ class App:
             out = []
             for j in self.jobs.values():
                 d = {k: v for k, v in j.items() if not k.startswith("_")}
-                running = sum(1 for f in j["_futures"].values() if f.running())
-                d["running"] = running
+                d["running"] = sum(1 for it in j["items"].values() if it["status"] == "running")
                 out.append(d)
             return sorted(out, key=lambda j: -j["started"])
 
-    def set_export_workers(self, n: int):
-        n = max(1, min(max_export_workers(), int(n)))
-        self.prefs.data["export_workers"] = n
+    def set_export_workers(self, n: int | None):
+        self.prefs.data["export_cores"] = max(1, min(max_export_workers(), int(n))) if n else None
         self.prefs.save()
-        old = self.export_pool
-        self.export_pool = make_pool(n)
+        self.exports.resize_pool()
+
+
+EXPORT_TMP = os.path.join(CACHE_ROOT, "export-tmp")
+
+
+class Exporter:
+    """Runs export jobs so that every export process has work, and one photo can use all of them.
+
+    A large full-simulation photo is split into tiles (see workers.export_prepare). Photos start
+    only while fewer tasks are waiting than there are export processes, so a batch keeps every
+    core busy without unpacking the whole batch onto the disk at once.
+    """
+
+    def __init__(self, app: "App"):
+        self.app = app
+        self.lock = threading.RLock()
+        self.waiting: list[dict] = []     # photos not started yet
+        self.outstanding = 0              # tasks submitted to the pool and not finished
+        self.tasks: dict[int, dict] = {}  # photos in progress, by id
+        self.resize_later = False
+        shutil.rmtree(EXPORT_TMP, ignore_errors=True)   # left over from a crash or force-quit
+
+    def resize_pool(self):
+        """Match the pool to the setting. While exports run, the new limit already applies to new tasks,
+        and the pool itself is replaced once they finish, so memory never holds two pools' worth of work."""
+        with self.lock:
+            if self.outstanding:
+                self.resize_later = True
+                return
+            self.resize_later = False
+            old = self.app.export_pool
+            self.app.export_pool = make_pool(export_workers(self.app.prefs))
         old.shutdown(wait=False, cancel_futures=False)
+
+    def add(self, job, iid, src, settings, auto_ev, out_path, opts):
+        with self.lock:
+            self.waiting.append({"job": job, "iid": iid, "args": (src, settings, auto_ev, out_path, opts),
+                                 "futs": set(), "tmp": None, "left": 0})
+
+    def pump(self):
+        with self.lock:
+            while self.waiting and self.outstanding < export_workers(self.app.prefs):
+                t = self.waiting.pop(0)
+                if t["job"]["cancelled"]:
+                    self._end(t, cancelled=True)
+                    continue
+                self.tasks[id(t)] = t
+                t["started"] = time.time()
+                t["job"]["items"][t["iid"]]["status"] = "running"
+                if t["args"][4]["mode"] != "fast":
+                    t["tmp"] = os.path.join(EXPORT_TMP, _sha(f"{t['args'][3]}{time.time()}"))
+                self._submit(t, self._prepared, workers.export_prepare, *t["args"], t["tmp"])
+        self.app.bump_jobs()
+
+    def cancel(self, job):
+        with self.lock:
+            for t in [t for t in self.waiting if t["job"] is job]:
+                self.waiting.remove(t)
+                self._end(t, cancelled=True)
+            pending = [f for t in list(self.tasks.values()) if t["job"] is job for f in list(t["futs"])]
+        for f in pending:
+            f.cancel()   # runs the done callback, which ends the photo
+        with self.lock:   # photos whose tasks are all running end when those finish; say so now
+            for t in [t for t in self.tasks.values() if t["job"] is job]:
+                self._end(t, cancelled=True)
+
+    def _submit(self, t, then, fn, *args):
+        with self.lock:
+            try:
+                fut = self.app.export_pool.submit(fn, *args)
+            except (cf.process.BrokenProcessPool, RuntimeError):   # a process crashed (e.g. out of memory)
+                self.app.export_pool = make_pool(export_workers(self.app.prefs))
+                fut = self.app.export_pool.submit(fn, *args)
+            self.outstanding += 1
+            t["futs"].add(fut)
+        fut.add_done_callback(lambda f: self._done(t, f, then))
+
+    def _done(self, t, f, then):
+        with self.lock:
+            self.outstanding -= 1
+            t["futs"].discard(f)
+            if id(t) in self.tasks:
+                try:
+                    if t["job"]["cancelled"] or f.cancelled():
+                        raise cf.CancelledError()
+                    then(t, f.result())
+                except cf.CancelledError:
+                    self._end(t, cancelled=True)
+                except Exception as e:  # noqa: BLE001
+                    self._end(t, error=f"{type(e).__name__}: {e}")
+            if self.resize_later and not self.outstanding:
+                threading.Thread(target=self.resize_pool, daemon=True).start()
+        self.pump()
+
+    def _prepared(self, t, r):
+        if "done" in r:
+            return self._end(t, result=r["done"])
+        settings = t["args"][1]
+        t["left"] = len(r["tiles"])
+        it = t["job"]["items"][t["iid"]]
+        it.update(tiles=t["left"], tiles_done=0)
+        for ty, tx in r["tiles"]:
+            self._submit(t, self._tiled, workers.export_tile, t["tmp"], settings, r["plan"], ty, tx)
+
+    def _tiled(self, t, _r):
+        t["left"] -= 1
+        it = t["job"]["items"][t["iid"]]
+        it["tiles_done"] = it.get("tiles_done", 0) + 1
+        if t["left"] == 0:
+            _, settings, _, out_path, opts = t["args"]
+            self._submit(t, lambda t, r: self._end(t, result=r), workers.export_finish, t["tmp"], settings,
+                         out_path, opts)
+        else:
+            self.app.bump_jobs()
+
+    def _end(self, t, *, result=None, error=None, cancelled=False):
+        """Record how the photo ended (once), cancel its other tasks and remove its temporary files."""
+        job, it = t["job"], t["job"]["items"][t["iid"]]
+        if id(t) not in self.tasks and it["status"] != "queued":
+            return
+        self.tasks.pop(id(t), None)
+        for f in list(t["futs"]):
+            f.cancel()
+        if t["tmp"]:
+            threading.Thread(target=shutil.rmtree, args=(t["tmp"], True), daemon=True).start()
+        if result is not None:
+            it.update(status="done", seconds=round(time.time() - t["started"], 1), **result)
+            job["done"] += 1
+        elif cancelled:
+            it["status"] = "cancelled"
+            job["failed"] += 1
+        else:
+            it.update(status="error", error=error)
+            job["failed"] += 1
+        if job["done"] + job["failed"] >= job["total"]:
+            job["finished"] = time.time()
+        self.app.bump_jobs()
 
 
 APPSTATE: App | None = None
@@ -886,7 +1014,7 @@ class Handler(BaseHTTPRequestHandler):
                 "consts": {"LUT_N": engine.LUT_N, "EV_LO": engine.EV_LO, "EV_SPAN": engine.EV_SPAN},
                 "recent": app.prefs.data.get("recent", []), "presets": app.prefs.data.get("presets", []),
                 "last_export": app.prefs.data.get("last_export", {}),
-                "export_workers": min(app.prefs.data.get("export_workers", 2), max_export_workers()),
+                "export_cores": app.prefs.data.get("export_cores"),   # None: automatic
                 "max_export_workers": max_export_workers(),
                 "catalog": self._catalog_payload(cat) if cat else None,
                 "seq": app.seq, "version": UPDATER.current,
