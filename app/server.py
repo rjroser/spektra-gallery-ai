@@ -820,6 +820,7 @@ class Exporter:
         self.outstanding = 0              # tasks submitted to the pool and not finished
         self.tasks: dict[int, dict] = {}  # photos in progress, by id
         self.resize_later = False
+        self.recheck: threading.Timer | None = None
         self.recent: list[float] = []     # when recent tasks started (their memory may not show yet)
         shutil.rmtree(EXPORT_TMP, ignore_errors=True)   # left over from a crash or force-quit
 
@@ -846,9 +847,9 @@ class Exporter:
         if not self.outstanding:
             return True
         now = time.time()
-        self.recent = [r for r in self.recent if now - r < 5]   # a tile has its memory after a few seconds
+        self.recent = [r for r in self.recent if now - r < 3]   # a task has most of its memory after a few seconds
         free = free_memory_gb()
-        return free is None or free - EXPORT_GB_PER_CORE * len(self.recent) >= EXPORT_GB_PER_CORE + 1.0
+        return free is None or free - 2.5 * len(self.recent) >= 3.0
 
     def pump(self):
         with self.lock:
@@ -866,7 +867,18 @@ class Exporter:
                 if t["args"][4]["mode"] != "fast":
                     t["tmp"] = os.path.join(EXPORT_TMP, _sha(f"{t['args'][3]}{time.time()}"))
                 self._submit(t, self._prepared, workers.export_prepare, *t["args"], t["tmp"])
+            # held back for memory: look again shortly, not only when a task finishes
+            more = self.waiting or any(t["queue"] for t in self.tasks.values())
+            if more and self.outstanding < export_workers(self.app.prefs) and not self.recheck:
+                self.recheck = threading.Timer(2.0, self._recheck)
+                self.recheck.daemon = True
+                self.recheck.start()
         self.app.bump_jobs()
+
+    def _recheck(self):
+        with self.lock:
+            self.recheck = None
+        self.pump()
 
     def cancel(self, job):
         with self.lock:
