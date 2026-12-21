@@ -96,6 +96,15 @@ def performance_cores() -> int:
 
 
 PERF_CORES = performance_cores()
+
+
+def free_memory_gb() -> float | None:
+    """Memory macOS can hand out right now without swapping (None if unknown)."""
+    try:
+        import psutil
+        return psutil.virtual_memory().available / 1e9
+    except Exception:  # noqa: BLE001
+        return None
 EXPORT_GB_PER_CORE = 3.0   # one export process at its peak: a 1792 px simulation tile, or a decode
 
 
@@ -799,9 +808,9 @@ EXPORT_TMP = os.path.join(CACHE_ROOT, "export-tmp")
 class Exporter:
     """Runs export jobs so that every export process has work, and one photo can use all of them.
 
-    A large full-simulation photo is split into tiles (see workers.export_prepare). Photos start
-    only while fewer tasks are waiting than there are export processes, so a batch keeps every
-    core busy without unpacking the whole batch onto the disk at once.
+    A large full-simulation photo is split into tiles (see workers.export_prepare). Tasks go to the
+    pool only while a process is free and there is free memory for them, so a batch keeps the cores
+    busy without making the Mac swap, and photos already started are finished before new ones begin.
     """
 
     def __init__(self, app: "App"):
@@ -811,6 +820,7 @@ class Exporter:
         self.outstanding = 0              # tasks submitted to the pool and not finished
         self.tasks: dict[int, dict] = {}  # photos in progress, by id
         self.resize_later = False
+        self.recent: list[float] = []     # when recent tasks started (their memory may not show yet)
         shutil.rmtree(EXPORT_TMP, ignore_errors=True)   # left over from a crash or force-quit
 
     def resize_pool(self):
@@ -828,11 +838,24 @@ class Exporter:
     def add(self, job, iid, src, settings, auto_ev, out_path, opts):
         with self.lock:
             self.waiting.append({"job": job, "iid": iid, "args": (src, settings, auto_ev, out_path, opts),
-                                 "futs": set(), "tmp": None, "left": 0})
+                                 "futs": set(), "queue": [], "tmp": None, "left": 0})
+
+    def _can_start(self) -> bool:
+        if self.outstanding >= export_workers(self.app.prefs):
+            return False
+        if not self.outstanding:
+            return True
+        now = time.time()
+        self.recent = [r for r in self.recent if now - r < 5]   # a tile has its memory after a few seconds
+        free = free_memory_gb()
+        return free is None or free - EXPORT_GB_PER_CORE * len(self.recent) >= EXPORT_GB_PER_CORE + 1.0
 
     def pump(self):
         with self.lock:
-            while self.waiting and self.outstanding < export_workers(self.app.prefs):
+            for t in sorted(self.tasks.values(), key=lambda t: t["started"]):   # photos in progress first
+                while t["queue"] and self._can_start():
+                    self._submit(t, *t["queue"].pop(0))
+            while self.waiting and self._can_start():
                 t = self.waiting.pop(0)
                 if t["job"]["cancelled"]:
                     self._end(t, cancelled=True)
@@ -865,6 +888,7 @@ class Exporter:
                 self.app.export_pool = make_pool(export_workers(self.app.prefs))
                 fut = self.app.export_pool.submit(fn, *args)
             self.outstanding += 1
+            self.recent.append(time.time())
             t["futs"].add(fut)
         fut.add_done_callback(lambda f: self._done(t, f, then))
 
@@ -892,8 +916,7 @@ class Exporter:
         t["left"] = len(r["tiles"])
         it = t["job"]["items"][t["iid"]]
         it.update(tiles=t["left"], tiles_done=0)
-        for ty, tx in r["tiles"]:
-            self._submit(t, self._tiled, workers.export_tile, t["tmp"], settings, r["plan"], ty, tx)
+        t["queue"] = [(self._tiled, workers.export_tile, t["tmp"], settings, r["plan"], ty, tx) for ty, tx in r["tiles"]]
 
     def _tiled(self, t, _r):
         t["left"] -= 1
@@ -912,6 +935,7 @@ class Exporter:
         if id(t) not in self.tasks and it["status"] != "queued":
             return
         self.tasks.pop(id(t), None)
+        t["queue"] = []
         for f in list(t["futs"]):
             f.cancel()
         if t["tmp"]:
