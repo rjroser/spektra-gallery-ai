@@ -26,7 +26,7 @@ import numpy as np
 
 THUMB = 420
 VIEW = 2048
-CHECK = 4096        # eyes and focus are checked at up to this size
+CHECK = 4096        # eyes and focus are checked at about this size or more
 UNREADABLE = "Can't be read. The file may be damaged, or its camera too new for this Mac."
 SKIP_DIRS = {"spektra exports", "$recycle.bin", "system volume information"}
 SKIP_SUFFIX = (".app", ".photoslibrary", ".lrdata", ".lrcat-data", ".cocatalog", ".cosessiondb")
@@ -262,7 +262,8 @@ def analyze(src: str, prefix: str, jpg: str | None) -> dict:
     """Second pass: eyes and focus, and a close-up of each face."""
     import faces
     im, _, icc = load(src, CHECK, jpg, detail=True)
-    im = _fit(im, CHECK)
+    if max(im.size) > 1.6 * CHECK:
+        im = _fit(im, CHECK)
     r = faces.check(im)
     for i, f in enumerate(r["faces"]):
         x, y, w, h = f["box"]

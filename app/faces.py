@@ -109,6 +109,28 @@ def _mesh(im, face: dict) -> tuple[np.ndarray, float]:
     return np.stack([m[0] * p[:, 0] + m[1] * p[:, 1] + m[2], m[3] * p[:, 0] + m[4] * p[:, 1] + m[5]], 1), float(sure.ravel()[0])
 
 
+SKIN = {"right": ((230, 229, 231), (50, 205)), "left": ((450, 449, 451), (280, 425))}   # just under the eye, and the cheek
+
+
+def lens_signs(im, pts: np.ndarray, side: str) -> tuple[float, float]:
+    """How unlike the cheek the skin just under an eye is: (brightness in stops, colour). Large behind sunglasses."""
+    r = max(2.0, 0.09 * float(np.hypot(*(pts[EYES[side][0]] - pts[EYES[side][3]]))))
+    vals = []
+    for spots in SKIN[side]:
+        px = [np.asarray(im.crop((int(x - r), int(y - r), int(x + r) + 1, int(y + r) + 1)), np.float32).reshape(-1, 3)
+              for x, y in pts[list(spots)]]
+        vals.append((np.median(np.concatenate(px), 0) / 255 + 0.004) ** 2.2)
+    under, cheek = vals
+    cu, cc = under / under.sum(), cheek / cheek.sum()
+    return float(np.log2(under.mean() / cheek.mean())), float(np.abs(cu - cc).sum())
+
+
+def sunglasses(im, pts: np.ndarray) -> bool:
+    """Dark or mirrored lenses over the eyes: whatever the models say about the eyes behind them is a guess."""
+    (b1, c1), (b2, c2) = (lens_signs(im, pts, s) for s in EYES)
+    return (b1 + b2) / 2 < -1.3 or min(b1, b2) < -2.2 or (c1 + c2) / 2 > 0.28
+
+
 def _openness(p: np.ndarray) -> float:
     """Height of the eye opening relative to its width."""
     d = lambda i, j: float(np.hypot(*(p[i] - p[j])))    # noqa: E731
@@ -131,7 +153,7 @@ def check_face(im, face: dict) -> dict:
     out["focus"] = eye_focus(im, pts, seen)
     # blurred open eyes look closed to the model. Judged on the whole face: closed eyes have few edges of their own
     blur = blur_sigma(_gray(im, (x, y, x + w, y + h)))
-    if widest < MIN_EYE * max(1.0, blur or 1.0):
+    if widest < MIN_EYE * max(1.0, blur or 1.0) or sunglasses(im, pts):
         return out
     shut = [eye_closed(float(blend[BLINK[s]]), _openness(pts[list(EYES[s])])) for s in seen]
     out["closed"] = round(max(shut), 3)     # one shut eye is enough to spoil a photo
@@ -177,7 +199,7 @@ def blur_sigma(gray: np.ndarray, floor: float = 6.0) -> float | None:
 
 def focus_word(sigma: float | None) -> str | None:
     """Sharp / soft / blurry, for a blur measured in pixels of a photo about 4000 px long."""
-    return None if sigma is None else "sharp" if sigma < 1.9 else "soft" if sigma < 3.4 else "blurry"
+    return None if sigma is None else "sharp" if sigma < 2.6 else "soft" if sigma < 3.8 else "blurry"
 
 
 def _gray(im, box) -> np.ndarray:
@@ -221,6 +243,9 @@ def check(im) -> dict:
     faces = [check_face(im, f) for f in detect(im)]
     faces = [f for f in faces if f["box"][2] >= 0.012 * max(im.size)]
     W, H = im.size
+    k = max(1.0, max(im.size) / 4096)       # blur is judged at the size of a 4096 px photo, whatever the camera
+    for f in faces:
+        f["focus"] = f["focus"] and round(f["focus"] / k, 2)
     # people in the background: much smaller than the main face, so they don't count against the photo
     big = max((f["box"][2] * f["box"][3] for f in faces), default=0)
     out = []
@@ -232,7 +257,8 @@ def check(im) -> dict:
                     "at": [[round(px / W, 4), round(py / H, 4)] for px, py in f.get("eye_at", [])]})
     main = [f for f in out if f["main"]]
     known = [f["blur"] for f in main if f["blur"] is not None]
-    blur = min(known) if known else scene_focus(im)
+    scene = None if known else scene_focus(im)
+    blur = min(known) if known else scene and round(scene / k, 2)
     states = [f["eyes"] for f in main]
     return {"faces": out, "blur": blur, "focus": focus_word(blur),
             "eyes": next((s for s in ("closed", "partly", "open") if s in states), None)}
