@@ -3,13 +3,13 @@
 - `app/` is the source of truth for the editor. Edit it here, never inside an installed .app.
 - Every installed copy reads `updates/latest.json` from the `main` branch. Pushing it releases to all users,
   so publish only when the owner says to.
-- The private signing key is on the owner's Mac, in `Documents/Spektra Gallery Updates/PRIVATE - do not share`.
+- The private signing key is on the owner's Macs, in `~/Spektra Gallery Updates/PRIVATE - do not share` (the home folder, not Documents: iCloud syncs Documents).
   Never copy it here, print it or commit it. Sign on the Mac.
 
 ## Publish an update
 1. Change `app/`, and test it.
 2. `python3 publish.py prepare --src app --out updates --version X.Y --note "Plain-language change"`
-3. Copy `updates/pending.json` to the Mac's `Documents/Spektra Gallery Updates/` folder and, in that folder, run
+3. Copy `updates/pending.json` to the Mac's `~/Spektra Gallery Updates/` folder and, in that folder, run
    `python3 publish.py sign --key "PRIVATE - do not share/update-signing-key.txt" pending.json`
 4. `python3 publish.py finish --src app --out updates SIGNATURE` (refuses a wrong signature)
 5. Commit `app/` and `updates/`, and push to `main`. GitHub can take about 5 minutes to serve it.

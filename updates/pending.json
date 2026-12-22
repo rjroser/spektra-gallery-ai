@@ -1,0 +1,37 @@
+{
+ "version": "1.6",
+ "runtime": 1,
+ "notes": [
+  "New Cull screen: look through a memory card or folder right away, and import only the photos you choose",
+  "Eyes and focus are checked for you, and similar shots are grouped with a suggested best"
+ ],
+ "zip": "spektra-gallery-ai-1.6.zip",
+ "zip_sha256": "8a9468fdc86d4c839e23d0c702e32a4f4726662de990a6e9a2ab2689f2594024",
+ "files": {
+  "VERSION": "e5cd57eee9635f3612a2a913746f7f794cdb573cc3e16f6b7d8e613f92beac83",
+  "bwstocks.py": "2ea16d0d45323d905c26653e80b26fea36432d6338c1746fd2a63a7be371ab40",
+  "cull.py": "d088ea9b69a50fb4786941af43f62c61b39c796b7246275bc4c09f5f63ad62e4",
+  "engine.py": "daba65dcd82263607d958dbf34cf1c64770d49298cce34d0fd931b9b042e75b0",
+  "engine_formats.py": "f7f3e0b9d24c7fe0eaeba1721059947796cd8b23ec8add1e90e4057365026319",
+  "faces.py": "e6c82c384d675b47a9a75c2bf6bd367d120b990184fc32b44ede69f7268c1f31",
+  "flux.py": "7b399b5304b43899a240eaecf0592506474afa1917163f267d06ad798f94396a",
+  "gemini.py": "73e3915b9375c6e86ed59788f0ff3b24a93cd4ea93b395ae8ac73a0de0ecaf7a",
+  "server.py": "047d8f7509e490dd8b84d17513e94e315ecaa189c0cb1a20ccec65d71ffb71a7",
+  "workers.py": "697a316ef4e037f164ebc019ac86c0147e668a901568a622e53cf9bfd5c09a4a",
+  "bw_profiles/CHANGELOG.txt": "96be3f8a4b4cd7edff2a38804f7e656d2f01582b1b068fbb817bc33cad488144",
+  "bw_profiles/SPEKTRAFILM_LICENSE.txt": "76d629501783ae52e8d63aee1e054c1e1a9713b9fe7d36fb306e25b1d14b24e9",
+  "bw_profiles/source/kodak_2302.json": "145d7ec07f070c2985d8c5f5845206903e00a6c2a5fed39d402368acbc8252b4",
+  "bw_profiles/source/kodak_doublex.json": "4c36da545d10463b6249074bf644501082a11853aa08e8fbc1a8282b3d6709e5",
+  "bw_profiles/source/kodak_trix.json": "223b6c940b7536558ff952ade5069c58d4ef1fd7a98949d3160e4e92d3b7869c",
+  "face_models/LICENSES.txt": "b32f8c4dd8e2e4ce101d14760006b52e027a8daa68e64b8bb82f4d04dd57a481",
+  "face_models/face_blend.onnx": "c231ece4c4915d1afb36a61987ba610c803bbb0cb68daed910af0d70da161ffb",
+  "face_models/face_detect.onnx": "c9d7f075034be96ce7ae4791a1c8b23b06180250885af870b8ee461e14c506c5",
+  "face_models/face_mesh.onnx": "721a61911521812b57b27c9a2659910542c09a776dbd826273d8b32ec7ebe98e",
+  "static/AppIcon.icns": "f95773627f3e0b664ae109f115942b2325f18c4f608457f34bab65e5ca276120",
+  "static/AppIcon.png": "c2ab262587be7f7e2f651e084c3832fdba67091b1af7fa9db245edaa5c809d98",
+  "static/app.js": "b5a80c7d2bd2585c32751aab06987536c64f3da437d67bd61c66521d35f4d32b",
+  "static/cull.js": "0403915c98d62279901a3e6ff151656a3476dd3a1e141d21f4ed2fb2add58027",
+  "static/index.html": "058ffe2870cd7fd93cacd5d7bdda842417ad98527859a6e7762c1d0b0b2ec6ab",
+  "static/style.css": "deab2eb32ae77ac23b548786b4509cd82c73bb88999c6332728ed2cd32fc1289"
+ }
+}
