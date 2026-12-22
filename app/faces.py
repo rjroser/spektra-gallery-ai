@@ -16,7 +16,7 @@ import numpy as np
 MODELS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "face_models")
 DETECT_LONG = 1280      # faces are looked for at this size: finds faces down to about 1% of the frame's long edge
 MAX_FACES = 24
-MIN_EYE = 18            # eye width, in units of its blur, below which "open or closed" would be a guess
+MIN_EYE = 10            # eye width, in units of its blur, below which "open or closed" would be a guess
 
 # eye outline points: outer corner, two on the upper lid, inner corner, two on the lower lid
 EYES = {"right": (33, 160, 158, 133, 153, 144), "left": (263, 387, 385, 362, 380, 373)}
@@ -128,7 +128,7 @@ def lens_signs(im, pts: np.ndarray, side: str) -> tuple[float, float]:
 def sunglasses(im, pts: np.ndarray) -> bool:
     """Dark or mirrored lenses over the eyes: whatever the models say about the eyes behind them is a guess."""
     (b1, c1), (b2, c2) = (lens_signs(im, pts, s) for s in EYES)
-    return (b1 + b2) / 2 < -1.3 or min(b1, b2) < -2.2 or (c1 + c2) / 2 > 0.28
+    return (b1 + b2) / 2 < -3.5 or (c1 + c2) / 2 > 0.28     # deep-set or shaded eyes reach about -2.5 stops
 
 
 def _openness(p: np.ndarray) -> float:
@@ -141,7 +141,8 @@ def check_face(im, face: dict) -> dict:
     """Eyes and focus of one face. ``eyes`` is open / partly / closed, or None when it can't be told."""
     pts, sure = _mesh(im, face)
     x, y, w, h = face["box"]
-    out = {"box": [x, y, w, h], "eyes": None, "closed": None, "focus": None}
+    out = {"box": [x, y, w, h], "eyes": None, "closed": None, "focus": None,
+           "face_blur": blur_sigma(_gray(im, (x, y, x + w, y + h)))}
     if sure < 0.5:
         return out
     blend = _model("face_blend").run(None, {"serving_default_input_points:0": pts[None, BLEND_POINTS].astype(np.float32)})[0]
@@ -150,9 +151,9 @@ def check_face(im, face: dict) -> dict:
     widest = max(widths.values())
     seen = [s for s in EYES if widths[s] > 0.55 * widest]
     out["eye_at"] = [pts[list(EYES[s])].mean(0).tolist() for s in seen]
-    out["focus"] = eye_focus(im, pts, seen)
+    out["focus"], out["eye_width"] = eye_focus(im, pts, seen), widest
     # blurred open eyes look closed to the model. Judged on the whole face: closed eyes have few edges of their own
-    blur = blur_sigma(_gray(im, (x, y, x + w, y + h)))
+    blur = out["face_blur"]
     if widest < MIN_EYE * max(1.0, blur or 1.0) or sunglasses(im, pts):
         return out
     shut = [eye_closed(float(blend[BLINK[s]]), _openness(pts[list(EYES[s])])) for s in seen]
@@ -202,6 +203,19 @@ def focus_word(sigma: float | None) -> str | None:
     return None if sigma is None else "sharp" if sigma < 2.6 else "soft" if sigma < 3.8 else "blurry"
 
 
+def face_focus_word(sigma: float | None, eye_width: float) -> str | None:
+    """The same for a face, where the blur matters in proportion to the eye: a close-up can take more of it.
+
+    Both in pixels of a 4096 px photo. The limits come from judging real photos by eye.
+    """
+    if sigma is None:
+        return None
+    part = sigma / max(eye_width, 1.0)
+    if sigma >= 3.8 and part > 0.04:
+        return "blurry"
+    return "soft" if sigma >= 1.2 and part > 0.095 or sigma >= 2.6 and part > 0.02 else "sharp"
+
+
 def _gray(im, box) -> np.ndarray:
     x0, y0, x1, y1 = (int(round(v)) for v in box)
     x0, y0, x1, y1 = max(0, x0), max(0, y0), min(im.width, x1), min(im.height, y1)
@@ -246,19 +260,29 @@ def check(im) -> dict:
     k = max(1.0, max(im.size) / 4096)       # blur is judged at the size of a 4096 px photo, whatever the camera
     for f in faces:
         f["focus"] = f["focus"] and round(f["focus"] / k, 2)
+        f["word"] = face_focus_word(f["focus"], f.get("eye_width", 0) / k)
     # people in the background: much smaller than the main face, so they don't count against the photo
     big = max((f["box"][2] * f["box"][3] for f in faces), default=0)
     out = []
     for f in faces:
         x, y, w, h = f["box"]
         out.append({"box": [round(x / W, 4), round(y / H, 4), round(w / W, 4), round(h / H, 4)],
-                    "eyes": f["eyes"], "closed": f["closed"], "blur": f["focus"], "focus": focus_word(f["focus"]),
+                    "eyes": f["eyes"], "closed": f["closed"], "blur": f["focus"], "focus": f["word"],
                     "main": w * h >= 0.12 * big,
                     "at": [[round(px / W, 4), round(py / H, 4)] for px, py in f.get("eye_at", [])]})
     main = [f for f in out if f["main"]]
-    known = [f["blur"] for f in main if f["blur"] is not None]
-    scene = None if known else scene_focus(im)
-    blur = min(known) if known else scene and round(scene / k, 2)
+    known = [f for f in main if f["blur"] is not None]
+    if known:
+        best = min(known, key=lambda f: f["blur"])
+        blur, focus = best["blur"], best["focus"]
+    elif main:      # eyes not found, as in a side view: a sharp background mustn't make up for a blurred face
+        vals = [f["face_blur"] / k for f in faces if f["face_blur"] and f["box"][2] * f["box"][3] >= 0.12 * big]
+        blur = round(min(vals), 2) if vals else None
+        focus = "soft" if blur and blur > 3.25 else None
+    else:
+        scene = scene_focus(im)
+        blur = scene and round(scene / k, 2)
+        focus = focus_word(blur)
     states = [f["eyes"] for f in main]
-    return {"faces": out, "blur": blur, "focus": focus_word(blur),
+    return {"faces": out, "blur": blur, "focus": focus,
             "eyes": next((s for s in ("closed", "partly", "open") if s in states), None)}
