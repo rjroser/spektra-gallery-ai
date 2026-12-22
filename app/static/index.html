@@ -11,6 +11,7 @@
   <div class="brand"><span class="dot"></span>Spektra Gallery <span class="ai-tag">AI</span></div>
   <button id="btn-folder" class="folder" title="Open folder (⌘O)"><span id="folder-name">Open a folder…</span> ▾</button>
   <div class="seg" id="view-seg">
+    <button data-view="cull" title="Choose photos on a card or folder before importing (C)">Cull</button>
     <button data-view="library" class="on" title="Library (G)">Library</button>
     <button data-view="develop" title="Develop (D)">Develop</button>
   </div>
@@ -66,6 +67,7 @@
           <h2>Open a folder of photos</h2>
           <p>RAW (via LibRaw), linear float TIFF/EXR, or JPEG/PNG/TIFF.</p>
           <button class="primary" id="btn-empty-open">Choose folder…</button>
+          <button id="btn-empty-cull">Cull a card or folder first…</button>
           <div id="empty-recent"></div>
         </div>
       </div>
@@ -98,6 +100,31 @@
     </div>
   </section>
 
+  <section id="cull" class="hidden">
+    <div id="c-start"></div>
+    <div id="c-bar">
+      <button id="c-source" class="folder" title="Choose another card or folder"></button>
+      <div class="seg" id="c-mode"><button data-m="grid" title="Grid (G)">Grid</button><button data-m="loupe" title="One photo (E)">Photo</button><button data-m="compare" title="Compare similar shots (C)">Compare</button></div>
+      <select id="c-filter" title="Show only"></select>
+      <select id="c-dir" class="hidden" title="Subfolder"></select>
+      <div class="spacer"></div>
+      <label class="check" title="After you pick, reject or rate a photo, go to the next one"><input type="checkbox" id="c-advance"> Auto-advance</label>
+      <button id="c-suggest" title="Mark the best photos for you">Suggest picks…</button>
+      <button id="c-import" class="primary">Import…</button>
+      <i id="c-meter"></i>
+    </div>
+    <div id="c-body">
+      <div id="c-grid"></div>
+      <div id="c-none" class="hidden"></div>
+      <div id="c-stage"></div>
+      <aside id="c-side"></aside>
+    </div>
+    <div id="c-strip"></div>
+    <div class="lib-bar"><span id="c-counts"></span><span id="c-progress"></span><div class="spacer"></div>
+      <span class="c-marks"><button data-mark="1" title="Pick (P)">Pick</button><button data-mark="-1" title="Reject (X)">Reject</button><button data-mark="0" title="Clear (U)">Clear</button></span>
+      <label id="c-size-l">Size <input type="range" id="c-size" min="130" max="420"></label></div>
+  </section>
+
   <aside id="right">
     <section class="panel hist-panel">
       <canvas id="hist" width="280" height="90"></canvas>
@@ -109,6 +136,7 @@
 
 <div id="modal-root"></div>
 <div id="toast" class="toast hidden"></div>
+<script src="/static/cull.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

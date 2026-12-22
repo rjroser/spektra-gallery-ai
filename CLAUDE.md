@@ -18,6 +18,12 @@
 library or changing the model needs a new full build (`build/build.sh`), a higher `RUNTIME` in `updater.py`, and
 `--runtime N` on updates that depend on it.
 
+## Cull screen
+`app/cull.py` (reading cards, groups, importing), `app/faces.py` (eyes and focus) and `app/static/cull.js`. The face
+models are small, use the onnxruntime already in the .app, and ship inside normal updates in `app/face_models/`
+(`publish.py` leaves out folders named `models`). A folder's catalog may have an `include` list: only those photos are
+shown. Photos already prepared, edited or marked must never be dropped from it.
+
 ## First-launch tour
 `TOUR_VERSION` in `app/static/app.js` controls the welcome tour. The owner wants it to pop up again after
 updates with major changes: for such an update, update `TOUR_STEPS` and raise `TOUR_VERSION` by one.
