@@ -64,6 +64,43 @@ def accurate_preview(preview_path: str, settings: dict, auto_ev: float, long_edg
     return buf.getvalue()
 
 
+def noise_view(src: str, full_path: str, settings: dict, auto_ev: float, u: float, v: float,
+               size: tuple[int, int]) -> dict:
+    """A piece of the photo at full resolution, before and after noise reduction (JPEGs), with its film colors.
+
+    The decoded photo is kept in ``full_path`` so looking at another spot is quick. (u, v): the center, 0..1."""
+    import contextlib
+    from PIL import Image
+    import denoise
+    import engine
+    s = engine.normalize_settings(settings)
+    with contextlib.redirect_stdout(io.StringIO()):
+        if not os.path.exists(full_path):
+            tmp = f"{full_path}.{os.getpid()}.tmp"
+            with open(tmp, "wb") as f:
+                np.save(f, engine.decode(src, fast=False).astype(np.float16))
+            os.replace(tmp, full_path)
+        full = np.load(full_path, mmap_mode="r")
+        H, W = full.shape[:2]
+        turned = s["rotate"] % 2
+        w, h = (min(size[1], W), min(size[0], H)) if turned else (min(size[0], W), min(size[1], H))
+        x0, y0 = int(np.clip(u * W - w / 2, 0, W - w)), int(np.clip(v * H - h / 2, 0, H - h))
+        pad = 64
+        Y0, X0 = max(0, y0 - pad), max(0, x0 - pad)
+        area = np.array(full[Y0:y0 + h + pad, X0:x0 + w + pad], np.float32)
+        area_nr = denoise.apply(area, s)
+        look = {**s, "crop": [0, 0, 1, 1]}
+        out = []
+        for im in (area, area_nr):
+            im = im[y0 - Y0:y0 - Y0 + h, x0 - X0:x0 - X0 + w]
+            buf = io.BytesIO()
+            Image.fromarray(engine.to_uint8(engine.render_fast(im, look, auto_ev, effects=False))).save(
+                buf, "JPEG", quality=95, subsampling=0)
+            out.append(buf.getvalue())
+    return {"before": out[0], "after": out[1], "u": (x0 + w / 2) / W, "v": (y0 + h / 2) / H,
+            "w": w / W, "h": h / H}
+
+
 def export_one(src: str, settings: dict, auto_ev: float, out_path: str, opts: dict) -> dict:
     """Export one photo in this process (exports use export_prepare/export_tile/export_finish instead)."""
     r = export_prepare(src, settings, auto_ev, out_path, opts, None)
@@ -71,7 +108,7 @@ def export_one(src: str, settings: dict, auto_ev: float, out_path: str, opts: di
 
 
 # A full-resolution full-simulation export runs in three steps, so one photo can use every core:
-#   export_prepare  decode, AI removals, crop, lens glow; writes the padded image to tmp_dir
+#   export_prepare  decode, AI removals, noise reduction, crop, lens glow; writes the padded image to tmp_dir
 #   export_tile     simulates one tile (many run at once, in different processes)
 #   export_finish   puts the tiles together and saves the file
 # Smaller exports (and Fast mode) finish in export_prepare.
@@ -79,6 +116,7 @@ def export_one(src: str, settings: dict, auto_ev: float, out_path: str, opts: di
 def export_prepare(src: str, settings: dict, auto_ev: float, out_path: str, opts: dict,
                    tmp_dir: str | None) -> dict:
     import contextlib
+    import denoise
     import engine
     s = engine.normalize_settings(settings)
     long_edge = opts.get("long_edge") or None
@@ -86,6 +124,7 @@ def export_prepare(src: str, settings: dict, auto_ev: float, out_path: str, opts
         lin = engine.decode(src, fast=False)
         if s.get("heal"):
             lin = engine.apply_heal(lin, s["heal"])  # AI removals at full resolution
+        lin = denoise.apply(lin, s)
         if opts.get("mode") == "fast":
             out = engine.render_fast(lin, s, auto_ev, long_edge=long_edge, effects=True, seed=hash(out_path) & 0xFFFF)
             del lin

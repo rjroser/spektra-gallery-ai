@@ -54,6 +54,14 @@ values, as one undoable step. It neutralizes the light before the film stock, so
 
 Settings are saved per folder in `~/Library/Application Support/SpektraGalleryAI`. Your original files are never modified.
 
+## Color wheels
+Three wheels tint the **shadows**, **midtones** and **highlights**, like the primary wheels (lift, gamma, gain) in
+DaVinci Resolve. Drag towards a color to add it; hold Shift for finer moves. The slider under each wheel makes that
+range brighter or darker. Double-click a wheel, slider or name to reset it.
+* They are applied last, after the film, print and grain, and are identical in the live preview and in exports.
+* On black & white film they tone the photo (warm highlights, cool shadows).
+* Copy, Sync and presets include them as "Color wheels".
+
 ## AI Remove
 Press **Q** in Develop (or use **AI Remove → Remove tool**) and paint over anything: people, signs, wires, dust, blemishes.
 **LaMa**, an open-source inpainting model (Apache-2.0), fills it in from the surroundings. It runs locally on your Mac,
@@ -123,3 +131,12 @@ originals, the license, and a changelog of how they're adapted (`bwstocks.py`).
 RAW (via LibRaw, camera white balance; Nikon High Efficiency NEFs such as the Z6III, Zf, Z8 and Z9 fall back to
 macOS's own RAW decoder, so keep macOS up to date for new cameras such as the Nikon ZR; Adobe DNG Converter is used if it's installed and macOS can't read a file), float TIFF/EXR (treated as linear ProPhoto, the spektrafilm convention),
 8/16-bit JPEG/PNG/TIFF (treated as sRGB), and HEIC/HEIF (iPhone, Fujifilm .hif) with their embedded colour space (Display P3, sRGB, Rec.2020) and 10-bit precision.
+
+## Noise reduction
+Cleans up grainy high-ISO photos before the film simulation, so the film's own grain is still added on top. For a fully
+clean photo, turn off **Film grain** as well.
+* **AI denoise** runs on your Mac, for free. **AI amount** sets how much of the brightness noise goes; color noise
+  always does. Photos can take a moment the first time, and exports a little longer.
+* **Luminance, Detail and Color** are manual sliders. They work with or without AI denoise.
+* **Compare at 100%…** (`N`) shows before and after at full size, with a line to drag between them.
+* The model is RawNIND UtNet2 (GPLv3). Its license is in `denoise_models/`.

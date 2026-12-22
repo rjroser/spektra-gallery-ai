@@ -37,7 +37,7 @@ const S = {
 
 // ------------------------------------------------------------------ control schema
 const LABEL_GROUPS = { stock: 'Film & print stock', exposure: 'Exposure', wb: 'White balance', enlarger: 'Negative & enlarger',
-  tone: 'Tone & color', effects: 'Grain & optics', advanced: 'Diffusion filters & advanced', remove: 'AI removals', geometry: 'Crop & rotate' };
+  tone: 'Tone & color', wheels: 'Color wheels', effects: 'Grain & optics', denoise: 'Noise reduction', advanced: 'Diffusion filters & advanced', remove: 'AI removals', geometry: 'Crop & rotate' };
 
 const SECTIONS = [
   { title: 'Film stock', rows: [
@@ -63,6 +63,7 @@ const SECTIONS = [
     { k: 'couplers', label: 'DIR couplers', min: 0, max: 2, step: 0.01, fmt: 2, tip: 'Inhibitor couplers: saturation and local contrast.' },
     { k: 'saturation', label: 'Saturation', min: -100, max: 100, step: 1, fmt: 0, tip: 'Post-scan saturation.' },
   ] },
+  { title: 'Color wheels', custom: 'wheels' },
   { title: 'Grain & optics', rows: [
     { k: 'grain', type: 'check', label: 'Film grain' },
     { k: 'grain_size', label: 'Grain size', min: 0.2, max: 4, step: 0.05, fmt: 2, tip: 'Silver-halide particle area relative to the stock ISO.' },
@@ -70,6 +71,13 @@ const SECTIONS = [
     { k: 'halation', label: 'Halation', min: 0, max: 5, step: 0.05, fmt: 2 },
     { k: 'scatter', label: 'Scatter', min: 0, max: 5, step: 0.05, fmt: 2, tip: 'Light scattering inside the emulsion (softness).' },
     { k: 'sharpen', label: 'Scan sharpen', min: 0, max: 2, step: 0.05, fmt: 2 },
+  ] },
+  { title: 'Noise reduction', extra: 'noise', rows: [
+    { k: 'nr_ai', type: 'check', label: 'AI denoise' },
+    { k: 'nr_ai_amount', label: 'AI amount', min: 0, max: 100, step: 1, fmt: 0, tip: 'How much of the brightness noise AI denoise removes. Color noise is always removed. Lower values keep a little natural texture.' },
+    { k: 'nr_luma', label: 'Luminance', min: 0, max: 100, step: 1, fmt: 0, tip: 'Manual noise reduction: smooths grainy brightness noise. Works with or without AI denoise.' },
+    { k: 'nr_detail', label: 'Detail', min: 0, max: 100, step: 1, fmt: 0, tip: 'How much fine texture Luminance leaves alone. Higher keeps more detail and more noise.' },
+    { k: 'nr_color', label: 'Color', min: 0, max: 100, step: 1, fmt: 0, tip: 'Manual noise reduction: removes colored speckles.' },
   ] },
   { title: 'AI Remove', custom: 'heal' },
   { title: 'Crop & rotate', custom: 'crop' },
@@ -130,6 +138,18 @@ function sceneGains(s, autoEv) {
   const m = 2 ** ev / y;
   return g.map((v) => v * m);
 }
+// color wheels - mirror of engine.wheel_params
+const WHEELS = [['wheel_shadows', 'Shadows'], ['wheel_midtones', 'Midtones'], ['wheel_highlights', 'Highlights']];
+const wheelRGB = (x, y) => [1.5748 * y, -0.1873 * x - 0.4681 * y, 1.8556 * x];
+function wheelParams(s) {
+  const [a, b, c] = WHEELS.map(([k]) => s[k] || [0, 0, 0]);
+  if (![...a, ...b, ...c].some((v) => v)) return null;
+  return {
+    lift: wheelRGB(a[0], a[1]).map((v) => 0.12 * v + 0.2 * a[2]),
+    power: wheelRGB(b[0], b[1]).map((v) => 2 ** -(0.5 * v + b[2])),
+    gain: wheelRGB(c[0], c[1]).map((v) => 2 ** (0.3 * v + 0.7 * c[2])),
+  };
+}
 const FORMAT_MM = { half: 24, 35: 36, 645: 56, 66: 56, 67: 70, 69: 84, 45: 120 };
 function grainAmp(s) {
   const mm = FORMAT_MM[s.format] || 36;
@@ -145,6 +165,7 @@ uniform sampler2D uImg; uniform sampler2D uHalo; uniform sampler3D uLut;
 uniform vec2 uCanvas; uniform vec2 uOffset; uniform float uScale;
 uniform vec2 uRotSize; uniform vec4 uCrop; uniform int uRot;
 uniform vec3 uGains; uniform vec3 uBeforeGains; uniform float uHal; uniform float uSat; uniform float uMono;
+uniform float uWheels; uniform vec3 uLift; uniform vec3 uPower; uniform vec3 uGain;
 uniform float uCamK; uniform float uCamLod; uniform float uEnlK; uniform float uEnlLod;
 uniform float uGrainAmp; uniform float uGrainCells; uniform float uPxPerCell; uniform float uSeed;
 uniform int uMode; uniform float uLutN; uniform float uEvLo; uniform float uEvSpan; uniform vec3 uBg;
@@ -196,6 +217,7 @@ void main(){
   }
   if (uMono > 0.5) y = vec3(dot(y, vec3(0.2126, 0.7152, 0.0722)));   // B&W stock: neutral, mono grain
   else if (uSat != 0.0) { float l = dot(y, vec3(0.2126, 0.7152, 0.0722)); y = clamp(l + (y - l) * (1.0 + uSat / 100.0), 0.0, 1.0); }
+  if (uWheels > 0.5) y = clamp(pow(max(uGain * (y + uLift * (1.0 - y)), vec3(1e-9)), uPower), 0.0, 1.0);
   o = vec4(y, 1.0);
 }`;
 
@@ -272,6 +294,8 @@ class Renderer {
     gl.uniform4f(u.uCrop, ...P.crop); gl.uniform1i(u.uRot, P.rot);
     gl.uniform3f(u.uGains, ...P.gains); gl.uniform3f(u.uBeforeGains, ...P.beforeGains);
     gl.uniform1f(u.uHal, P.hal); gl.uniform1f(u.uSat, P.sat); gl.uniform1f(u.uMono, P.mono ? 1 : 0);
+    gl.uniform1f(u.uWheels, P.wheels ? 1 : 0);
+    if (P.wheels) { gl.uniform3f(u.uLift, ...P.wheels.lift); gl.uniform3f(u.uPower, ...P.wheels.power); gl.uniform3f(u.uGain, ...P.wheels.gain); }
     gl.uniform1f(u.uCamK, P.camK || 0); gl.uniform1f(u.uCamLod, P.camLod || 0);
     gl.uniform1f(u.uEnlK, P.enlK || 0); gl.uniform1f(u.uEnlLod, P.enlLod || 0);
     gl.uniform1f(u.uGrainAmp, P.grainAmp); gl.uniform1f(u.uGrainCells, P.grainCells);
@@ -298,48 +322,69 @@ function stableJSON(v) {
   return JSON.stringify(v);
 }
 function healSig(id) { return stableJSON((img(id).settings.heal) || []); }
-async function healHashFor(id, heal) {
-  if (!heal || !heal.length) return '';
-  const k = id + stableJSON(heal);
+const NR_KEYS = ['nr_ai', 'nr_ai_amount', 'nr_luma', 'nr_detail', 'nr_color'];
+function nrOf(s) { return s.nr_ai || s.nr_luma > 0 || s.nr_color > 0 ? Object.fromEntries(NR_KEYS.map((k) => [k, s[k]])) : null; }
+function nrSig(id) { const nr = nrOf(img(id).settings); return nr ? stableJSON(nr) : ''; }
+function upToDate(id) { const e = shown.get(id); return !!e && e.heal === healSig(id) && e.nr === nrSig(id); }
+// query string of the preview with these removals and noise reduction (built on the server on first use, then cached)
+async function variantQuery(id, heal, nr) {
+  if (!heal.length && !nr) return '';
+  const k = id + stableJSON([heal, nr]);
   if (healHashes.has(k)) return healHashes.get(k);
-  const r = await api.postJSON('/api/heal', { id, heal });   // runs the AI fill on the preview (cached)
-  healHashes.set(k, r.h); return r.h;
+  const r = await api.postJSON('/api/heal', { id, heal, nr });
+  const q = '?' + [r.h && `h=${r.h}`, r.n && `n=${r.n}`].filter(Boolean).join('&');
+  healHashes.set(k, q); return q;
 }
-async function loadPreview(id) {
+async function fetchPreview(id, heal, nr) {
+  for (let attempt = 0; ; attempt++) {
+    const q = await variantQuery(id, heal, nr);
+    const [a, b] = await Promise.all([fetch(`/api/preview/${id}${q}`), fetch(`/api/halo/${id}${q}`)]);
+    if (a.ok && b.ok) return [a, b];
+    healHashes.delete(id + stableJSON([heal, nr]));     // it was tidied away on the server: build it again
+    if (attempt) throw new Error('preview not available');
+  }
+}
+async function loadPreview(id, { plain = false } = {}) {
   const heal = deep(img(id).settings.heal || []); const sig = stableJSON(heal);
-  const lk = id + sig;
-  if (loading.has(lk)) return loading.get(lk);
+  const nr = plain ? null : nrOf(img(id).settings); const nsig = nr ? stableJSON(nr) : '';
+  const key = id + sig + '|' + nsig;
+  if (loading.has(key)) return loading.get(key);
   const p = (async () => {
-    const h = await healHashFor(id, heal);
-    const key = id + '|' + h;
     let e = texCache.get(key);
     if (e) { texCache.delete(key); texCache.set(key, e); }
     else {
-      const q = h ? `?h=${h}` : '';
-      const [a, b] = await Promise.all([fetch(`/api/preview/${id}${q}`), fetch(`/api/halo/${id}${q}`)]);
-      if (!a.ok || !b.ok) throw new Error('preview not available');
+      const [a, b] = await fetchPreview(id, heal, nr);
       const w = +a.headers.get('X-W'), hgt = +a.headers.get('X-H');
       const hw = +b.headers.get('X-W'), hh = +b.headers.get('X-H');
       const [ab, bb] = await Promise.all([a.arrayBuffer(), b.arrayBuffer()]);
-      e = { tex: R.makeImageTexture(new Uint16Array(ab), w, hgt, true), halo: R.makeImageTexture(new Uint16Array(bb), hw, hh, true), w, h: hgt, hw, hh, heal: sig };
+      e = { id, tex: R.makeImageTexture(new Uint16Array(ab), w, hgt, true), halo: R.makeImageTexture(new Uint16Array(bb), hw, hh, true), w, h: hgt, hw, hh, heal: sig, nr: nsig };
       texCache.set(key, e);
-      while (texCache.size > 9) {
-        const [k, v] = [...texCache.entries()].find(([k2, v2]) => !k2.startsWith(S.active + '|') && v2 !== e) || [];
-        if (!k) break;
-        for (const [sid, sv] of shown) if (sv === v) shown.delete(sid);
-        R.del(v.tex); R.del(v.halo); texCache.delete(k);
-      }
     }
     // show it if it's the current removals, or an earlier step of them that's further along than
     // what's on screen (so quick successive strokes appear one by one instead of all at the end)
-    if (img(id) && (healSig(id) === sig || prefixLen(id, sig) > prefixLen(id, (shown.get(id) || {}).heal))) {
+    if (img(id) && !upToDate(id) && (healSig(id) === sig || prefixLen(id, sig) > prefixLen(id, (shown.get(id) || {}).heal))) {
       shown.set(id, e);
       if (id === S.active) { requestRender(); drawHealOverlay(); }
     }
+    trimTextures(e);
     return e;
   })();
-  loading.set(lk, p);
-  try { return await p; } finally { loading.delete(lk); }
+  loading.set(key, p);
+  try { return await p; } finally { loading.delete(key); }
+}
+function trimTextures(keep) {
+  const drop = ([k, v]) => {
+    if (shown.get(v.id) === v) shown.delete(v.id);
+    R.del(v.tex); R.del(v.halo); texCache.delete(k);
+  };
+  // trying out noise reduction makes a new picture for every slider position: keep the last few
+  const tries = [...texCache].filter(([, v]) => v.id === keep.id && v.heal === keep.heal && v.nr && v !== keep && shown.get(v.id) !== v);
+  tries.slice(0, -3).forEach(drop);
+  while (texCache.size > 9) {
+    const old = [...texCache].find(([, v]) => v.id !== S.active && v !== keep);
+    if (!old) break;
+    drop(old);
+  }
 }
 // how many of the photo's current removals a displayed heal signature covers (-1 if it isn't a prefix)
 function prefixLen(id, sig) {
@@ -348,16 +393,26 @@ function prefixLen(id, sig) {
   for (let n = cur.length; n >= 0; n--) if (stableJSON(cur.slice(0, n)) === sig) return n;
   return -1;
 }
-S.healBusy = false;
+S.healBusy = false; S.nrBusy = false;
+const nrRunning = new Set();
 async function refreshHeal(id) {
-  if (id === S.active) { S.healBusy = true; updateBadge(); }
+  const want = id + healSig(id) + '|' + nrSig(id);
+  const onlyNoise = !texCache.has(want) && (shown.get(id) || {}).heal === healSig(id);
+  if (onlyNoise) {      // one at a time while a slider moves; the newest position follows
+    if (nrRunning.has(id)) return;
+    nrRunning.add(id);
+  }
+  if (id === S.active) { if (onlyNoise) S.nrBusy = true; else if (!texCache.has(want)) S.healBusy = true; updateBadge(); }
   try { await loadPreview(id); }
-  catch (e) { toast('AI remove failed: ' + e.message, 4000); }
+  catch (e) { toast((onlyNoise ? 'Noise reduction failed: ' : 'AI remove failed: ') + e.message, 4000); }
   finally {
+    if (onlyNoise) nrRunning.delete(id);
     if (id === S.active) {
-      S.healBusy = [...loading.keys()].some((k) => k.startsWith(id + '['));   // other strokes still running
+      S.nrBusy = nrRunning.has(id);
+      S.healBusy = !S.nrBusy && [...loading.keys()].some((k) => k.startsWith(id + '['));   // other strokes still running
       requestRender(); invalidateAccurate(); updateBadge(); drawHealOverlay();
     }
+    if (onlyNoise && img(id) && !upToDate(id) && want !== id + healSig(id) + '|' + nrSig(id)) refreshHeal(id);
   }
 }
 
@@ -433,7 +488,7 @@ function render() {
   const P = {
     offset: v.offset, scale: v.scale, rotSize: g.rotSize, crop: g.crop, rot: g.rot,
     gains: sceneGains(s, im.auto_ev), beforeGains: [2 ** (im.auto_ev || 0), 2 ** (im.auto_ev || 0), 2 ** (im.auto_ev || 0)],
-    hal: s.halation, sat: s.saturation, mono: isMono(s), ...diffusionUniforms(s, e),
+    hal: s.halation, sat: s.saturation, mono: isMono(s), wheels: wheelParams(s), ...diffusionUniforms(s, e),
     grainAmp: s.grain ? grainAmp(s) : 0, grainCells: cells, pxPerCell: v.scale * frameLong / cells,
     seed: hashStr(im.id) * 1000, mode: S.before ? 1 : 0,
   };
@@ -488,7 +543,7 @@ function invalidateAccurate() {
 }
 async function requestAccurate() {
   const im = activeImg(); const e = im && shown.get(im.id);
-  if (!S.accurateOn || S.view !== 'develop' || !im || !e || e.heal !== healSig(im.id) || S.healMode || S.cropMode || S.hoverPreset || !S.zoom.fit || S.before) { updateBadge(); return; }
+  if (!S.accurateOn || S.view !== 'develop' || !im || !e || !upToDate(im.id) || S.healMode || S.cropMode || S.hoverPreset || !S.zoom.fit || S.before) { updateBadge(); return; }
   const s = deep(im.settings); const key = im.id + JSON.stringify(s);
   const g = frameGeom(s, e); const v = viewTransform(g);
   const longEdge = Math.round(Math.max(g.frame[0], g.frame[1]) * v.scale);
@@ -513,6 +568,7 @@ function setBadge(kind, text, transient) {
 }
 function updateBadge() {
   if (S.healBusy) return setBadge('busy', 'AI removing…', true);
+  if (S.nrBusy) return setBadge('busy', 'Reducing noise…', true);
   if (lutInflight) return setBadge('busy', 'Baking film LUT…', true);
   if (accAbort) return setBadge('busy', 'Rendering full simulation…', true);
   if (!$('#accurate').classList.contains('hidden')) return setBadge('full', '✓ Full simulation');
@@ -566,8 +622,7 @@ function patchIds(ids, patch, label, { mergeAdv = false } = {}) {
 }
 function afterSettingsChange(ids) {
   if (ids.includes(S.active)) {
-    const sh = shown.get(S.active);
-    if (sh && sh.heal !== healSig(S.active)) refreshHeal(S.active);
+    if (shown.has(S.active) && !upToDate(S.active)) refreshHeal(S.active);
     const s = displaySettings(); if (s) ensureLut(s);
     requestRender(); invalidateAccurate(); syncControls();
   }
@@ -611,6 +666,7 @@ function buildControls() {
     };
     const body = $('.sb', el);
     if (sec.custom === 'heal') buildHealPanel(body);
+    if (sec.custom === 'wheels') buildWheels(body);
     if (sec.custom === 'crop') {
       body.innerHTML = `<div class="tools">
         <button id="t-crop" title="Crop tool (R)">Crop tool</button>
@@ -687,6 +743,14 @@ function buildControls() {
       t.innerHTML = '<button id="t-autowb" title="Neutralize the light, per photo, for the selected photos (⇧⌘U)">Auto white balance</button>';
       body.appendChild(t); $('#t-autowb', t).onclick = () => autoWB();
     }
+    if (sec.extra === 'noise') {
+      const t = document.createElement('div'); t.className = 'tools noise-tools';
+      t.innerHTML = '<button id="t-noise" title="Compare before and after at full size (N)">Compare at 100%…</button>';
+      body.appendChild(t); $('#t-noise', t).onclick = () => noiseDialog();
+      const n = document.createElement('div'); n.className = 'sub-note';
+      n.textContent = 'AI denoise runs on your Mac, free. It cleans the photo before the film look, so film grain is still added. For a fully clean photo, turn off Film grain too.';
+      body.appendChild(n);
+    }
     root.appendChild(el);
   }
   buildAdvanced(root);
@@ -709,6 +773,136 @@ async function autoWB() {
   const one = n === 1 ? map[Object.keys(map)[0]] : null;
   applySettingsMap(map, one ? `Auto white balance: temperature ${sg(one.temp)}, tint ${sg(one.tint)}` : `Auto white balance → ${n} photos`);
 }
+// Color wheels: drag anywhere on a wheel to nudge it from where it is (half speed, Shift = finer), as in Resolve
+function buildWheels(body) {
+  const stops = Array.from({ length: 25 }, (_, i) => {   // the ring shows the color each direction adds
+    const t = (90 - i * 15) * Math.PI / 180; const c = wheelRGB(Math.cos(t), Math.sin(t));
+    const lo = Math.min(...c), hi = Math.max(...c);
+    return `rgb(${c.map((v) => Math.round(45 + 185 * (v - lo) / (hi - lo))).join(' ')}) ${i * 15}deg`;
+  }).join(',');
+  body.innerHTML = `<div class="wheels">${WHEELS.map(([k, label]) => `<div class="wheel" data-w="${k}">
+      <label title="Double-click to reset">${label}</label>
+      <div class="disc" title="Drag towards a color to add it. Hold Shift for finer moves. Double-click to reset the color." style="--ring: conic-gradient(${stops})"><i></i></div>
+      <input type="range" min="-100" max="100" step="1" title="${label} brightness. Double-click to reset.">
+      <input type="number" min="-100" max="100" step="1" title="${label} brightness"></div>`).join('')}</div>
+    <div class="tools"><button id="t-wheels-reset">Reset wheels</button></div>`;
+  $('#t-wheels-reset', body).onclick = () => { WHEELS.forEach(([k]) => setParam(k, [0, 0, 0], { commit: false })); commitTxn(); };
+  for (const el of $$('.wheel', body)) {
+    const k = el.dataset.w; const disc = $('.disc', el), rng = $('input[type=range]', el), num = $('input[type=number]', el);
+    const cur = () => { const im = activeImg(); return (im && im.settings[k]) || [0, 0, 0]; };
+    const setLevel = (v, opts) => { const [x, y] = cur(); setParam(k, [x, y, clamp(v, -100, 100) / 100], opts); };
+    let drag = null;
+    disc.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault(); disc.setPointerCapture(e.pointerId);
+      const [x, y] = cur(); drag = { x, y, px: e.clientX, py: e.clientY };
+    });
+    disc.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const f = (e.shiftKey ? 0.125 : 0.5) / (disc.clientWidth / 2);
+      drag.x += (e.clientX - drag.px) * f; drag.y -= (e.clientY - drag.py) * f; drag.px = e.clientX; drag.py = e.clientY;
+      const r = Math.max(1, Math.hypot(drag.x, drag.y)); drag.x /= r; drag.y /= r;
+      setParam(k, [+drag.x.toFixed(4), +drag.y.toFixed(4), cur()[2]], { commit: false });
+    });
+    const end = () => { if (drag) { drag = null; commitTxn(); } };
+    disc.addEventListener('pointerup', end); disc.addEventListener('pointercancel', end);
+    disc.addEventListener('dblclick', () => setParam(k, [0, 0, cur()[2]]));
+    rng.addEventListener('input', () => setLevel(+rng.value, { commit: false }));
+    rng.addEventListener('change', () => commitTxn());
+    rng.addEventListener('dblclick', () => setLevel(0));
+    num.addEventListener('change', () => setLevel(+num.value || 0));
+    $('label', el).addEventListener('dblclick', () => setParam(k, [0, 0, 0]));
+  }
+}
+function syncWheels(s, others) {
+  for (const el of $$('#controls .wheel')) {
+    const k = el.dataset.w; const [x, y, level] = s[k] || [0, 0, 0];
+    el.classList.toggle('mixed', others.length > 1 && others.some((o) => JSON.stringify(o[k]) !== JSON.stringify(others[0][k])));
+    const dot = $('.disc i', el); dot.style.left = `${50 + 44 * x}%`; dot.style.top = `${50 - 44 * y}%`;
+    const rng = $('input[type=range]', el), num = $('input[type=number]', el);
+    rng.value = Math.round(level * 100);
+    if (document.activeElement !== num) num.value = Math.round(level * 100);
+  }
+}
+// Noise reduction at full resolution: before and after side by side under a movable divider
+function noiseDialog() {
+  const im = activeImg(); if (!im || im.status !== 'ready' || $('#nz')) return;
+  const rows = SECTIONS.find((x) => x.extra === 'noise').rows;
+  const st = noiseDialog.last && noiseDialog.last.id === im.id ? noiseDialog.last : (noiseDialog.last = { id: im.id, u: 0.5, v: 0.5 });
+  let split = 0.5, busy = false, again = false, closed = false, view = null;
+  modal(`<h2>Noise reduction at 100%</h2>
+    <div class="nz-main"><div id="nz"><img id="nz-b" alt="" draggable="false"><img id="nz-a" alt="" draggable="false"><i id="nz-line"></i>
+        <span class="badge" id="nz-l">Before</span><span class="badge right">After</span><span class="badge center hidden" id="nz-busy"></span></div>
+      <div class="nz-side"><div id="nz-map" title="Click to look at another part"><img src="${thumbUrl(im)}" alt="" draggable="false"><i></i></div>
+        ${rows.map((r) => (r.type === 'check'
+    ? `<label class="check" data-k="${r.k}"><input type="checkbox"> <span>${r.label}</span></label>`
+    : `<div class="row" data-k="${r.k}"><label title="${r.tip}">${r.label}</label><input type="range" min="0" max="100"><input type="number" min="0" max="100"></div>`)).join('')}
+        <div class="sub-note">Drag the photo to move around, and the line to compare. Film grain is left out here so you can see the noise itself.</div></div></div>
+    <div class="actions"><div class="spacer"></div><button class="primary" data-a="ok">Done</button></div>`, (root, close) => {
+    root.classList.add('nz-modal');
+    const box = $('#nz', root), map = $('#nz-map', root);
+    const show = () => {
+      const pct = split * 100; $('#nz-b', root).style.clipPath = `inset(0 ${100 - pct}% 0 0)`; $('#nz-a', root).style.clipPath = `inset(0 0 0 ${pct}%)`;
+      $('#nz-line', root).style.left = pct + '%';
+    };
+    const sync = () => {
+      for (const el of $$('[data-k]', root)) {
+        const v = im.settings[el.dataset.k];
+        for (const i of $$('input', el)) if (i.type === 'checkbox') i.checked = !!v; else if (document.activeElement !== i || i.type === 'number') i.value = Math.round(v);
+      }
+    };
+    const load = async () => {
+      if (busy) { again = true; return; }
+      busy = true; again = false;
+      const slow = setTimeout(() => { const b = $('#nz-busy', root); b.textContent = view ? 'Reducing noise…' : 'Loading the full-size photo…'; b.classList.remove('hidden'); }, 250);
+      try {
+        const dpr = window.devicePixelRatio || 1; const w = box.clientWidth, h = box.clientHeight;
+        const r = await api.postJSON('/api/noise', { id: im.id, settings: im.settings, u: st.u, v: st.v, size: [Math.round(w * dpr), Math.round(h * dpr)] });
+        if (closed) return;
+        view = r; if (!again) { st.u = r.u; st.v = r.v; }
+        await Promise.all([['#nz-b', r.before], ['#nz-a', r.after]].map(([q, src]) => { const el = $(q, root); el.src = src; return el.decode().catch(() => {}); }));
+        $('#nz-b', root).style.transform = $('#nz-a', root).style.transform = '';
+        const c = toView([r.u, r.v]); const m = $('i', map); const rot = im.settings.rotate % 2;
+        Object.assign(m.style, { left: `${(c[0] - (rot ? r.h : r.w) / 2) * 100}%`, top: `${(c[1] - (rot ? r.w : r.h) / 2) * 100}%`, width: `${(rot ? r.h : r.w) * 100}%`, height: `${(rot ? r.w : r.h) * 100}%` });
+      } catch (e) { if (!closed) toast('Could not load the photo at full size: ' + e.message, 5000); }
+      finally { clearTimeout(slow); busy = false; if (!closed) { $('#nz-busy', root).classList.add('hidden'); if (again) load(); } }
+    };
+    // the small photo shows the crop; positions are in the uncropped, unrotated photo
+    const toView = (uv) => { const p = invSrcUV(uv, im.settings.rotate % 4), c = im.settings.crop; return [(p[0] - c[0]) / c[2], (p[1] - c[1]) / c[3]]; };
+    const go = (uv) => { st.u = clamp(uv[0], 0, 1); st.v = clamp(uv[1], 0, 1); load(); };
+    map.onpointerdown = (e) => { const b = $('img', map).getBoundingClientRect(), c = im.settings.crop;
+      go(srcUV([c[0] + c[2] * (e.clientX - b.left) / b.width, c[1] + c[3] * (e.clientY - b.top) / b.height], im.settings.rotate % 4)); };
+    let drag = null;
+    box.onpointerdown = (e) => {
+      const b = box.getBoundingClientRect(); const x = (e.clientX - b.left) / b.width;
+      drag = { line: Math.abs(x - split) * b.width < 14, x: e.clientX, y: e.clientY }; box.setPointerCapture(e.pointerId); e.preventDefault();
+    };
+    box.onpointermove = (e) => {
+      if (!drag) return;
+      const b = box.getBoundingClientRect();
+      if (drag.line) { split = clamp((e.clientX - b.left) / b.width, 0, 1); show(); }
+      else for (const q of ['#nz-b', '#nz-a']) $(q, root).style.transform = `translate(${e.clientX - drag.x}px, ${e.clientY - drag.y}px)`;
+    };
+    box.onpointerup = (e) => {
+      const d = drag; drag = null; if (!d || d.line || !view) return;
+      const b = box.getBoundingClientRect(); const rot = im.settings.rotate % 4; const fw = rot % 2 ? view.h : view.w, fh = rot % 2 ? view.w : view.h;
+      const p = invSrcUV([st.u, st.v], rot); go(srcUV([p[0] - (e.clientX - d.x) / b.width * fw, p[1] - (e.clientY - d.y) / b.height * fh], rot));
+    };
+    for (const el of $$('[data-k]', root)) {
+      const k = el.dataset.k; const inputs = $$('input', el);
+      const set = (v, commit) => { setParam(k, v, { commit }); sync(); load(); };
+      if (inputs[0].type === 'checkbox') inputs[0].onchange = () => set(inputs[0].checked, true);
+      else {
+        inputs[0].oninput = () => set(+inputs[0].value, false); inputs[0].onchange = () => commitTxn();
+        inputs[0].ondblclick = () => set(S.init.defaults[k], true);
+        inputs[1].onchange = () => set(clamp(+inputs[1].value || 0, 0, 100), true);
+      }
+    }
+    $('[data-a=ok]', root).onclick = close;
+    new MutationObserver((_, o) => { if (!root.isConnected) { closed = true; o.disconnect(); } }).observe($('#modal-root'), { childList: true });
+    sync(); show(); load();
+  });
+}
 function syncControls() {
   const im = activeImg();
   $('#controls').classList.toggle('disabled-panel', !im || im.status !== 'ready');
@@ -728,6 +922,7 @@ function syncControls() {
       if (document.activeElement !== num) num.value = fmtVal(r, v);
     }
   }
+  syncWheels(s, others);
   syncAdvanced(s);
   syncHealPanel();
   const al = $('#autoev-label'); if (al) al.textContent = `Auto exposure (${(im.auto_ev >= 0 ? '+' : '') + (im.auto_ev || 0).toFixed(2)} EV)`;
@@ -1263,13 +1458,20 @@ async function showActive() {
     Object.assign(ph.style, { left: (r.width - w) / 2 + 'px', top: (r.height - h) / 2 + 'px', width: w + 'px', height: h + 'px' });
     setBadge('busy', 'Loading preview…', true);
     R.image = null; requestRender();
-    try { await loadPreview(im.id); } catch (e) { setBadge('', 'Preview failed: ' + e.message); return; }
+    try {
+      const full = loadPreview(im.id); full.catch(() => {});
+      // noise reduction can take a few seconds: show the photo without it meanwhile
+      if (!nrSig(im.id) || await Promise.race([full.then(() => true), new Promise((ok) => setTimeout(ok, 400))])) await full;
+      else await loadPreview(im.id, { plain: true });
+    } catch (e) { setBadge('', 'Preview failed: ' + e.message); return; }
     if (S.active !== im.id) return;
   }
   ph.classList.add('hidden');
-  if (shown.get(im.id).heal !== healSig(im.id)) refreshHeal(im.id);
+  S.nrBusy = nrRunning.has(im.id);
+  const done = upToDate(im.id) ? null : refreshHeal(im.id);
   requestRender(); invalidateAccurate();
-  prefetchNeighbors();
+  await done;
+  if (S.active === im.id) prefetchNeighbors();
 }
 function frameAspect(im) {
   const s = im.settings; const rot = s.rotate % 2; const w = rot ? im.h : im.w, h = rot ? im.w : im.h;
@@ -1278,7 +1480,7 @@ function frameAspect(im) {
 async function prefetchNeighbors() {
   const i = S.filtered.indexOf(S.active);
   for (const j of [i + 1, i - 1, i + 2]) {
-    const id = S.filtered[j]; if (!id || img(id).status !== 'ready' || (shown.has(id) && shown.get(id).heal === healSig(id))) continue;
+    const id = S.filtered[j]; if (!id || img(id).status !== 'ready' || upToDate(id)) continue;
     try { await loadPreview(id); } catch { /* ignore */ }
     if (S.active !== S.filtered[i]) return;
   }
@@ -1332,7 +1534,7 @@ async function setMeta(field, value) {
 
 // ------------------------------------------------------------------ copy / paste / sync / presets
 function groupKeys(groups) { return groups.flatMap((g) => S.init.groups[g]); }
-const DEFAULT_COPY_GROUPS = ['stock', 'exposure', 'wb', 'enlarger', 'tone', 'effects', 'advanced'];
+const DEFAULT_COPY_GROUPS = ['stock', 'exposure', 'wb', 'enlarger', 'tone', 'wheels', 'effects', 'denoise', 'advanced'];
 function copySettings(groups = DEFAULT_COPY_GROUPS) {
   const im = activeImg(); if (!im) return;
   const keys = groupKeys(groups);
@@ -1430,7 +1632,7 @@ function buildPresets() {
 function savePresetDialog() {
   const im = activeImg(); if (!im) return toast('Select a photo first');
   modal(`<h2>New preset from “${im.name}”</h2><div class="mrow"><span>Name</span><input type="text" id="pn" value="${stockName(im.settings.film)} look"></div>
-    <div class="checks">${Object.keys(S.init.groups).map((g) => `<label class="check"><input type="checkbox" value="${g}" ${['stock', 'enlarger', 'tone', 'effects'].includes(g) ? 'checked' : ''}> ${LABEL_GROUPS[g]}</label>`).join('')}</div>
+    <div class="checks">${Object.keys(S.init.groups).map((g) => `<label class="check"><input type="checkbox" value="${g}" ${['stock', 'enlarger', 'tone', 'wheels', 'effects'].includes(g) ? 'checked' : ''}> ${LABEL_GROUPS[g]}</label>`).join('')}</div>
     <div class="actions"><button data-a="cancel">Cancel</button><button class="primary" data-a="ok">Save preset</button></div>`, (root, close) => {
     const n = $('#pn', root); n.focus(); n.select();
     $('[data-a=cancel]', root).onclick = close;
@@ -1640,7 +1842,7 @@ function helpDialog() {
     ${k(m + '⇧U', 'Auto white balance (selected photos)')}
     ${k(m + 'Z  /  ' + m + '⇧Z', 'Undo / redo')}${k('\\', 'Before / after')}
     ${k('Z / Space', 'Zoom (⌘-scroll or pinch to zoom, drag to pan)')}${k('R', 'Crop tool (Enter apply, Esc cancel)')}
-    ${k(m + '[  /  ' + m + ']', 'Rotate left / right')}${k('Q', 'AI brush: Remove (local) or ✦ Generate (Gemini) · [ ] size · Esc done')}${k('A', 'Toggle full-simulation preview')}
+    ${k(m + '[  /  ' + m + ']', 'Rotate left / right')}${k('Q', 'AI brush: Remove (local) or ✦ Generate (Gemini) · [ ] size · Esc done')}${k('A', 'Toggle full-simulation preview')}${k('N', 'Compare noise reduction at 100%')}
     ${k(m + '⇧E', 'Export')}${k(m + 'O', 'Open folder')}</div>
     <h2 style="margin-top:14px">In Cull</h2><div class="keys">
     ${k('C', 'Open Cull, then compare similar shots side by side')}${k('G / E', 'Grid / one photo')}
@@ -1656,16 +1858,18 @@ function helpDialog() {
 // Shown once, the first time the app opens. Skip or finish saves TOUR_VERSION as seen in prefs.json;
 // "Take the tour" in the ? window replays it. When an update has major changes, update the steps and raise
 // TOUR_VERSION: everyone sees the tour once more after installing it.
-const TOUR_VERSION = 2;
+const TOUR_VERSION = 3;
 const TOUR_STEPS = [
   { title: 'Welcome to Spektra Gallery AI', text: 'A quick tour of the main buttons. It takes about a minute, and you can skip it at any time.' },
   { el: '#btn-folder', title: 'Open your photos', text: 'Pick a folder of photos here (⌘O). RAW, TIFF, JPEG and PNG all work, and your original files are never changed. Your recent folders are listed here too.' },
-  { el: '#view-seg [data-view=cull]', title: 'New: Cull before you import', text: 'Look through a memory card or folder right away. The app groups similar shots and points out closed eyes and missed focus. Press P to pick and X to reject, then import only the photos you picked. Press C to open it.' },
+  { el: '#view-seg [data-view=cull]', title: 'Cull before you import', text: 'Look through a memory card or folder right away. The app groups similar shots and points out closed eyes and missed focus. Press P to pick and X to reject, then import only the photos you picked. Press C to open it.' },
   { el: '#view-seg', title: 'Library and Develop', text: 'Library shows all your photos as a grid. Develop is where you edit one photo up close. Press G for Library and D for Develop.' },
   { el: '.filters', title: 'Rate and filter', text: 'Press 1 to 5 to give a photo stars, P to pick it and X to reject it. These menus then show only the photos you want, like 4 stars and up.' },
   { el: '#left .panel:first-child', title: 'Edit many photos at once', text: 'Copy the look of one photo and Paste it onto all the selected ones. Sync… lets you choose which settings to share.' },
   { el: '#left .panel.grow', title: 'Presets', text: 'Hover over a preset to preview it on your photo, and click to apply it. The ＋ button saves your current look as a new preset.' },
   { el: '#right', title: 'Editing controls', text: 'Film stock, exposure, colour, grain and more. Every change is saved automatically. ⌘Z undoes, and the \\ key shows before and after. In Develop, press Q to paint away anything with AI Remove.' },
+  { el: '#controls .wheels', title: 'New: Color wheels', text: 'Tint the shadows, midtones and highlights separately. Drag a wheel towards a color to add it, and use the slider under it to make that range brighter or darker. Double-click a wheel to reset it.' },
+  { el: '#controls .noise-tools', title: 'New: Noise reduction', text: 'Turn on AI denoise to clean up grainy high-ISO photos. It runs on your Mac, for free. Or use the manual sliders. “Compare at 100%” shows before and after at full size.' },
   { el: '#btn-export', title: 'Export', text: 'Save finished photos as JPEG, TIFF or PNG (⌘⇧E). Exports run in the background while you keep working.' },
   { el: '#btn-help', title: 'Forgot a shortcut?', text: 'Click ? or press the ? key for the full list of keyboard shortcuts. You can replay this tour from there too.' },
 ];
@@ -1692,6 +1896,7 @@ function startTour() {
     $('[data-a=next]', card).textContent = i === 0 ? 'Show me' : i === TOUR_STEPS.length - 1 ? 'Done' : 'Next';
     $('[data-a=skip]', card).classList.toggle('hidden', i === TOUR_STEPS.length - 1);
     const t = st.el && $(st.el);
+    if (t) t.scrollIntoView({ block: 'nearest' });
     const r = t && t.getBoundingClientRect();
     const W = window.innerWidth, H = window.innerHeight;
     if (!r || !r.width) {   // nothing to point at: a centred card on a dimmed window
@@ -1829,7 +2034,7 @@ async function pollLoop() {
         if (!keepSettings && u.settings) {
           im.settings = u.settings;
           const sh = shown.get(u.id);
-          if (u.id === S.active && sh && sh.heal !== healSig(u.id)) refreshHeal(u.id);
+          if (u.id === S.active && sh && !upToDate(u.id)) refreshHeal(u.id);
         }
         updateCell(u.id);
         if (!wasReady && im.status === 'ready') { gridDirty = true; if (u.id === S.active && S.view === 'develop') showActive(); }
@@ -1881,6 +2086,7 @@ function setupKeys() {
       case '[': if (S.healMode) setBrush(S.brush / 1.15); break;
       case ']': if (S.healMode) setBrush(S.brush * 1.15); break;
       case 'z': case ' ': if (S.view === 'develop') { e.preventDefault(); toggleZoom(); } break;
+      case 'n': noiseDialog(); break;
       case 'a': S.accurateOn = !S.accurateOn; toast(S.accurateOn ? 'Full-simulation preview on' : 'Full-simulation preview off'); invalidateAccurate(); break;
       case '\\': if (S.view === 'develop') { S.before = !S.before; $('#before-label').classList.toggle('hidden', !S.before); requestRender(); invalidateAccurate(); } break;
       case '?': helpDialog(); break;
