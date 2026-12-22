@@ -32,6 +32,18 @@ publisher's key. An update that fails to start twice is skipped and the previous
   recently used ones until the total is under 15 GB. The open folder is always kept. To clear them by hand, click the
   folder name > **Clear previews…**.
 
+## Cull before importing
+Press `C`, or open a large new folder, to look through a memory card or folder straight away.
+* **No import wait.** It shows the JPEG the camera already stored inside each RAW file. Photos on screen load first.
+* **Eyes and focus.** Each face gets a close-up marked eyes open, partly closed or closed, and sharp, soft or blurry.
+  Photos without faces are checked for focus overall. These are hints: nothing is rejected unless you ask.
+* **Groups.** Similar shots taken moments apart are grouped, with a suggested best one. `C` compares a group side by
+  side, `Z` zooms to the eyes and `F` steps through the faces. **Suggest picks…** marks many photos at once (⌘Z undoes it).
+* **Import only the keepers.** Copy them to a folder (nothing is overwritten, and same-named photos get a new number),
+  or leave them in place and open just those in the Library. Stars and flags come along.
+* Marks are saved as you go, in `~/Library/Application Support/SpektraGalleryAI/culls`. Card files are only ever read.
+* All checks run on the Mac. The models and their licenses are in `face_models/`.
+
 ## Lightroom-style workflow
 Library grid, filmstrip, star ratings (0–5), pick/reject (P/X/U), filters, copy/paste (⌘C / ⌘⇧C / ⌘V),
 paste-previous (⌘⌥V), Sync… (⌘⇧S), Auto Sync, presets with hover preview, crop with aspect lock, rotate, undo/redo,

@@ -1301,7 +1301,9 @@ function gridColumns() {
   const top = cells[0].offsetTop; let n = 0; for (const c of cells) { if (c.offsetTop !== top) break; n++; } return n;
 }
 function setView(v) {
-  S.view = v;
+  const from = S.view; S.view = v;
+  document.body.classList.toggle('culling', v === 'cull');
+  if (v === 'cull') enterCull(); else if (from === 'cull') leaveCull();
   $$('#view-seg button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
   $('#library').classList.toggle('hidden', v !== 'library');
   $('#develop').classList.toggle('hidden', v !== 'develop');
@@ -1640,6 +1642,10 @@ function helpDialog() {
     ${k('Z / Space', 'Zoom (⌘-scroll or pinch to zoom, drag to pan)')}${k('R', 'Crop tool (Enter apply, Esc cancel)')}
     ${k(m + '[  /  ' + m + ']', 'Rotate left / right')}${k('Q', 'AI brush: Remove (local) or ✦ Generate (Gemini) · [ ] size · Esc done')}${k('A', 'Toggle full-simulation preview')}
     ${k(m + '⇧E', 'Export')}${k(m + 'O', 'Open folder')}</div>
+    <h2 style="margin-top:14px">In Cull</h2><div class="keys">
+    ${k('C', 'Open Cull, then compare similar shots side by side')}${k('G / E', 'Grid / one photo')}
+    ${k('P / X / U', 'Pick / reject / clear')}${k('← →', 'Previous / next photo')}${k('↑ ↓', 'Previous / next group (in the big view)')}
+    ${k('Z / Space', 'Zoom to the eyes')}${k('F', 'Next face, zoomed in')}${k(m + 'Z', 'Undo a mark')}</div>
     <div class="note" style="margin-top:12px">Editing is live on the GPU using a 3D LUT baked from the spektrafilm model (exact color). When you stop for a moment, the full physical simulation (real grain, halation, coupler diffusion) renders in the background and replaces the preview.</div>
     <div class="actions"><span class="up-ver" style="margin:0">Version ${S.init.version}</span><button data-a="up">Check for updates</button><button data-a="tour">Take the tour</button><div class="spacer"></div><button class="primary" data-a="ok">Close</button></div>`,
   (root, close) => { $('[data-a=ok]', root).onclick = close; $('[data-a=up]', root).onclick = () => { close(); checkUpdates(true); };
@@ -1650,10 +1656,11 @@ function helpDialog() {
 // Shown once, the first time the app opens. Skip or finish saves TOUR_VERSION as seen in prefs.json;
 // "Take the tour" in the ? window replays it. When an update has major changes, update the steps and raise
 // TOUR_VERSION: everyone sees the tour once more after installing it.
-const TOUR_VERSION = 1;
+const TOUR_VERSION = 2;
 const TOUR_STEPS = [
   { title: 'Welcome to Spektra Gallery AI', text: 'A quick tour of the main buttons. It takes about a minute, and you can skip it at any time.' },
   { el: '#btn-folder', title: 'Open your photos', text: 'Pick a folder of photos here (⌘O). RAW, TIFF, JPEG and PNG all work, and your original files are never changed. Your recent folders are listed here too.' },
+  { el: '#view-seg [data-view=cull]', title: 'New: Cull before you import', text: 'Look through a memory card or folder right away. The app groups similar shots and points out closed eyes and missed focus. Press P to pick and X to reject, then import only the photos you picked. Press C to open it.' },
   { el: '#view-seg', title: 'Library and Develop', text: 'Library shows all your photos as a grid. Develop is where you edit one photo up close. Press G for Library and D for Develop.' },
   { el: '.filters', title: 'Rate and filter', text: 'Press 1 to 5 to give a photo stars, P to pick it and X to reject it. These menus then show only the photos you want, like 4 stars and up.' },
   { el: '#left .panel:first-child', title: 'Edit many photos at once', text: 'Copy the look of one photo and Paste it onto all the selected ones. Sync… lets you choose which settings to share.' },
@@ -1717,16 +1724,18 @@ function startTour() {
 }
 
 // ------------------------------------------------------------------ folders & jobs
-async function openFolder(path) {
+async function openFolder(path, { ask = true, everything = false } = {}) {
   if (!path) { const r = await api.postJSON('/api/pick-folder'); path = r.path; if (!path) return; }
   try {
-    const r = await api.postJSON('/api/open', { path });
+    const r = await api.postJSON('/api/open', { path, ask, everything });
+    if (r.ask) return cullAsk(path, r.ask);
     S.init.recent = r.recent; S.seq = 0; loadCatalog(r.catalog);
+    if (S.view === 'cull') setView('library');
   } catch (e) { toast(e.message, 3000); }
 }
 function loadCatalog(cat) {
   for (const [, v] of texCache) { R.del(v.tex); R.del(v.halo); } texCache.clear(); shown.clear();
-  S.folder = cat ? cat.folder : null; S.images = []; S.byId.clear(); S.sel.clear(); S.active = null; S.history = []; S.redo = [];
+  S.folder = cat ? cat.folder : null; S.chosen = !!(cat && cat.chosen); S.images = []; S.byId.clear(); S.sel.clear(); S.active = null; S.history = []; S.redo = [];
   if (cat) for (const im of cat.images) { S.byId.set(im.id, im); S.images.push(im.id); }
   $('#folder-name').textContent = S.folder ? S.folder.split('/').filter(Boolean).pop() : 'Open a folder…';
   $('#folder-name').title = S.folder || '';
@@ -1744,7 +1753,7 @@ function folderMenu() {
   const m = $('#folder-menu');
   if (!m.classList.contains('hidden')) return m.classList.add('hidden');
   const r = S.init.recent || [];
-  m.innerHTML = `<div class="item" data-a="open">Open folder…  <span style="color:var(--dim)">⌘O</span></div>${S.folder ? '<div class="item" data-a="rescan">Rescan current folder</div><div class="item" data-a="reveal">Show in Finder</div>' : ''}
+  m.innerHTML = `<div class="item" data-a="open">Open folder…  <span style="color:var(--dim)">⌘O</span></div><div class="item" data-a="cull">Cull a card or folder…  <span style="color:var(--dim)">C</span></div>${S.chosen ? '<div class="sep"></div><div class="label">Only the photos you chose are shown</div><div class="item" data-a="more">Choose more photos…</div><div class="item" data-a="everything">Show every photo in this folder</div><div class="sep"></div>' : ''}${S.folder ? '<div class="item" data-a="rescan">Rescan current folder</div><div class="item" data-a="reveal">Show in Finder</div>' : ''}
     ${r.length ? '<div class="sep"></div><div class="label">Recent</div>' + r.map((p) => `<div class="item" data-p="${p}" title="${p}">${p}</div>`).join('') : ''}
     <div class="sep"></div><div class="item" data-a="previews">Clear previews…</div>`;
   const b = $('#btn-folder').getBoundingClientRect(); m.style.left = b.left + 'px';
@@ -1752,6 +1761,9 @@ function folderMenu() {
   $$('.item', m).forEach((el) => (el.onclick = async () => {
     m.classList.add('hidden');
     if (el.dataset.a === 'open') openFolder();
+    else if (el.dataset.a === 'cull') setView('cull');
+    else if (el.dataset.a === 'more') cullOpen(S.folder);
+    else if (el.dataset.a === 'everything') openFolder(S.folder, { ask: false, everything: true });
     else if (el.dataset.a === 'rescan') { const r2 = await api.postJSON('/api/rescan'); loadCatalog(r2.catalog); }
     else if (el.dataset.a === 'reveal') api.postJSON('/api/reveal', { path: S.folder });
     else if (el.dataset.a === 'previews') previewsDialog();
@@ -1835,6 +1847,7 @@ function setupKeys() {
     if ((tag === 'input' && e.target.type !== 'range' && e.target.type !== 'checkbox') || tag === 'select' || tag === 'textarea') { if (e.key === 'Escape') e.target.blur(); return; }
     if ($('#modal-root').children.length) return;
     const m = e.metaKey || e.ctrlKey; const k = e.key;
+    if (S.view === 'cull') { if (cullKey(e)) e.preventDefault(); return; }
     if (m && k.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if (m && k.toLowerCase() === 'c') { e.preventDefault(); e.shiftKey ? groupChooser('Copy settings', 'Copy', DEFAULT_COPY_GROUPS, (g) => copySettings(g)) : copySettings(); return; }
     if (m && k.toLowerCase() === 'v') { e.preventDefault(); e.altKey ? pastePrevious() : pasteSettings(); return; }
@@ -1857,6 +1870,7 @@ function setupKeys() {
     if (k >= '0' && k <= '5') { setMeta('rating', +k); return; }
     switch (k.toLowerCase()) {
       case 'g': setView('library'); break;
+      case 'c': setView('cull'); break;
       case 'd': case 'enter': if (S.view !== 'develop') setView('develop'); break;
       case 'e': if (S.view !== 'develop') setView('develop'); break;
       case 'p': setMeta('flag', 1); break;
@@ -1919,14 +1933,14 @@ async function boot() {
   try { R = new Renderer($('#gl')); }
   catch (e) { document.body.innerHTML = `<div style="padding:40px">This browser can't run the editor: ${e.message}. Use a current Chrome, Safari or Firefox.</div>`; return; }
   S.init = await api.get('/api/init'); S.consts = S.init.consts; S.seq = S.init.seq;
-  buildControls(); buildPresets(); setupViewer(); setupCropDrag(); setupHealPaint(); setupKeys();
+  buildControls(); buildPresets(); setupViewer(); setupCropDrag(); setupHealPaint(); setupKeys(); setupCull();
   S.autoSync = localStorage.getItem('sg.autosync') === '1'; $('#auto-sync').checked = S.autoSync;
   $('#auto-sync').onchange = (e) => { S.autoSync = e.target.checked; localStorage.setItem('sg.autosync', S.autoSync ? '1' : '0'); syncControls(); };
   const ts = localStorage.getItem('sg.ts') || '200'; $('#thumb-size').value = ts; $('#grid').style.setProperty('--ts', ts + 'px');
   $('#thumb-size').oninput = (e) => { $('#grid').style.setProperty('--ts', e.target.value + 'px'); localStorage.setItem('sg.ts', e.target.value); };
   $$('#view-seg button').forEach((b) => (b.onclick = () => setView(b.dataset.view)));
   $('#btn-folder').onclick = (e) => { e.stopPropagation(); folderMenu(); };
-  $('#btn-empty-open').onclick = () => openFolder();
+  $('#btn-empty-open').onclick = () => openFolder(); $('#btn-empty-cull').onclick = () => setView('cull');
   $('#btn-export').onclick = exportDialog; $('#btn-help').onclick = helpDialog;
   $('#btn-jobs').onclick = (e) => { e.stopPropagation(); showJobs($('#jobs-pop').classList.contains('hidden')); };
   document.addEventListener('mousedown', (e) => {

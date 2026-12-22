@@ -31,6 +31,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import cull  # noqa: E402
 import engine  # noqa: E402
 import flux  # noqa: E402
 import gemini  # noqa: E402
@@ -270,7 +271,7 @@ CACHE = PreviewCache()
 class Catalog:
     """Per-folder catalog: settings, ratings, flags and cached previews."""
 
-    def __init__(self, folder: str):
+    def __init__(self, folder: str, only: list[str] | None = None, everything: bool = False):
         self.folder = os.path.abspath(folder)
         key = _sha(self.folder)
         self.path = os.path.join(APP_DIR, "catalogs", key + ".json")
@@ -279,14 +280,37 @@ class Catalog:
         CACHE.touch(self.cache)
         data = _read_json(self.path, {})
         self.images: dict[str, dict] = data.get("images", {})
+        # photos chosen on the Cull screen (paths relative to the folder); None: every photo in the folder
+        self.include: list[str] | None = data.get("include")
         self.lock = threading.RLock()
         self._dirty = False
+        if everything:
+            self.include = None
+        elif only is not None:
+            self.include_only(only)
         self.scan()
 
     def prefix(self, iid: str) -> str:
         return os.path.join(self.cache, iid)
 
-    def scan(self):
+    def include_only(self, names: list[str]) -> None:
+        """Show just these photos, plus any already prepared, edited or marked here, so no work is ever dropped."""
+        with self.lock:
+            if self.include is None:
+                kept = [im["name"] for im in self.images.values()
+                        if im.get("status") == "ready" or im.get("rating") or im.get("flag")
+                        or engine.normalize_settings(im.get("settings")) != engine.normalize_settings({})]
+            else:
+                kept = self.include
+            self.include = sorted(set(kept) | set(names), key=str.lower)
+            self._dirty = True
+
+    def list_files(self) -> list[str]:
+        if self.include is not None:
+            return [n for n in self.include if os.path.isfile(os.path.join(self.folder, n))]
+        # photos in subfolders are only here because they were chosen on the Cull screen: keep them and their edits
+        inner = [im["name"] for im in self.images.values()
+                 if os.sep in im["name"] and os.path.isfile(os.path.join(self.folder, im["name"]))]
         files = []
         for name in sorted(os.listdir(self.folder), key=str.lower):
             if name.startswith("."):
@@ -298,8 +322,11 @@ class Catalog:
         # prefer RAW over same-named JPEG sidecars
         stems_with_raw = {os.path.splitext(n)[0].lower() for n in files
                           if os.path.splitext(n)[1].lower() in engine.RAW_EXT}
-        files = [n for n in files if os.path.splitext(n)[1].lower() in engine.RAW_EXT
-                 or os.path.splitext(n)[0].lower() not in stems_with_raw]
+        return [n for n in files if os.path.splitext(n)[1].lower() in engine.RAW_EXT
+                or os.path.splitext(n)[0].lower() not in stems_with_raw] + inner
+
+    def scan(self):
+        files = self.list_files()
         with self.lock:
             by_name = {v["name"]: k for k, v in self.images.items()}
             seen = set()
@@ -338,6 +365,8 @@ class Catalog:
             if not (self._dirty or force):
                 return
             data = {"folder": self.folder, "images": self.images}
+            if self.include is not None:
+                data["include"] = self.include
             self._dirty = False
         try:
             _atomic_write_json(self.path, data)
@@ -360,6 +389,9 @@ class App:
         self.preview_pool = make_pool(2)
         self.export_pool = make_pool(export_workers(self.prefs))
         self.exports = Exporter(self)
+        self.cull: cull.CullSession | None = None
+        self.cull_import: cull.ImportJob | None = None
+        self.cull_lock = threading.Lock()
         self.import_pool: cf.ProcessPoolExecutor | None = None
         self.import_ctx = ctx
         self.accurate_tokens: dict[str, tuple[int, cf.Future]] = {}
@@ -409,14 +441,20 @@ class App:
         except Exception:
             traceback.print_exc()
 
-    def open_folder(self, folder: str):
+    def open_folder(self, folder: str, only: list[str] | None = None, marks: dict | None = None,
+                    everything: bool = False):
+        """Open a folder in the Library. ``only``: add just these photos to it. ``marks``: ratings and flags by name."""
         folder = os.path.abspath(os.path.expanduser(folder))
         if not os.path.isdir(folder):
             raise ValueError(f"Not a folder: {folder}")
         if self.catalog:
             self.catalog.save(force=True)
         with CACHE.lock:
-            cat = Catalog(folder)
+            cat = Catalog(folder, only, everything)
+            for im in cat.images.values():      # carry over what was decided while culling
+                for k, v in (marks or {}).get(im["name"], {}).items():
+                    if v and not im.get(k):
+                        im[k] = v
             self.catalog = cat
         with self.cond:
             self.changed.clear()
@@ -431,6 +469,80 @@ class App:
         if pending:
             self._start_import(cat, pending)
         return cat
+
+    def unprepared(self, folder: str) -> dict | None:
+        """For a folder about to be opened: how many photos would need previews, if that is a long wait."""
+        folder = os.path.abspath(os.path.expanduser(folder))
+        if not os.path.isdir(folder) or (self.catalog and self.catalog.folder == folder):
+            return None
+        if _read_json(os.path.join(APP_DIR, "catalogs", _sha(folder) + ".json"), {}).get("images"):
+            return None         # opened before: carry on as it was
+        n = sum(os.path.splitext(f)[1].lower() in engine.ALL_EXT and not f.startswith(".") for f in os.listdir(folder))
+        return {"count": n} if n > 40 or (not n and os.path.isdir(os.path.join(folder, "DCIM"))) else None
+
+    # -- cull & import -------------------------------------------------------
+    def cull_open(self, root: str) -> "cull.CullSession":
+        root = os.path.abspath(os.path.expanduser(root))
+        if not os.path.isdir(root):
+            raise ValueError("That card or folder isn't connected.")
+        with self.cull_lock:
+            old = self.cull
+            if old and old.root == root and not old.closed and not old.gone:
+                return old
+            if self.cull_import and not self.cull_import.finished:
+                raise ValueError("Photos are still being copied. Wait for that to finish first.")
+            if old:
+                old.close()
+                CACHE.busy.discard(old.cache)
+            # each process peaks around 0.5 GB
+            n = max(1, min(4, (os.cpu_count() or 4) - 2, int(TOTAL_RAM_GB // 4)))
+            with CACHE.lock:
+                s = self.cull = cull.CullSession(root, APP_DIR, CACHE_ROOT, make_pool, n)
+                CACHE.busy.add(s.cache)
+                CACHE.touch(s.cache)
+        rec = [f for f in self.prefs.data.get("cull_recent", []) if f != root]
+        self.prefs.data["cull_recent"] = [root] + rec[:5]
+        self.prefs.save()
+        return s
+
+    def cull_session(self) -> "cull.CullSession":
+        if not self.cull or self.cull.closed:
+            raise ValueError("No card or folder is open for culling")
+        return self.cull
+
+    def cull_do_import(self, body: dict) -> dict:
+        s = self.cull_session()
+        ids = [i for i in body.get("ids", []) if i in s.items and s.items[i]["status"] != "error"]
+        if not ids:
+            raise ValueError("No photos to import")
+        if self.cull_import and not self.cull_import.finished:
+            raise ValueError("Photos are already being copied")
+
+        def finish(names: dict[str, str], folder: str, only: bool):
+            if not names:
+                return
+            marks = {n: {"rating": s.items[i]["rating"], "flag": s.items[i]["flag"]} for i, n in names.items()}
+            known = _read_json(os.path.join(APP_DIR, "catalogs", _sha(folder) + ".json"), {})
+            self.open_folder(folder, list(names.values()) if only or known.get("include") is not None else None, marks)
+            s.mark({i: {"imported": True} for i in names})
+
+        if body.get("mode") == "place":     # edit the photos where they are
+            finish({i: s.items[i]["rel"] for i in ids}, s.root, True)
+            return {"opened": True}
+        dest = os.path.abspath(os.path.expanduser(str(body.get("dest") or "").strip() or "."))
+        if not str(body.get("dest") or "").strip():
+            raise ValueError("Choose where to copy the photos")
+        if dest == s.root or dest.startswith(os.path.join(s.root, "")):
+            raise ValueError("Choose a folder outside the one you are importing from")
+
+        def copied(job):
+            finish(job.names, dest, False)
+            job.opened = bool(job.names)
+
+        self.cull_import = cull.ImportJob(s, ids, dest, bool(body.get("jpeg")), copied)
+        self.prefs.data["cull_import"] = {"parent": os.path.dirname(dest), "jpeg": bool(body.get("jpeg"))}
+        self.prefs.save()
+        return self.cull_import.status()
 
     def _start_import(self, cat: Catalog, ids: list[str]):
         n = import_workers()
@@ -985,11 +1097,11 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     # helpers
-    def _send(self, code, body: bytes, ctype="application/json", headers=None):
+    def _send(self, code, body: bytes, ctype="application/json", headers=None, cache=False):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", "private, max-age=86400" if cache else "no-store")
         for k, v in (headers or {}).items():
             self.send_header(k, str(v))
         self.end_headers()
@@ -1067,6 +1179,25 @@ class Handler(BaseHTTPRequestHandler):
             imgs = [cat.public(i) for i in ids if cat and i in cat.images]
             return self._json({"seq": seq, "images": imgs, "jobs": app.jobs_public(),
                                "folder": cat.folder if cat else None})
+        if path == "/api/cull/sources":
+            return self._json({"cards": cull.memory_cards(),
+                               "recent": [p for p in app.prefs.data.get("cull_recent", []) if os.path.isdir(p)],
+                               "open": app.cull.root if app.cull and not app.cull.closed else None,
+                               "last": app.prefs.data.get("cull_import", {}), "home": os.path.expanduser("~")})
+        if path == "/api/cull/poll":
+            r = app.cull_session().poll(int(qs.get("since", ["0"])[0]))
+            r["import"] = app.cull_import.status() if app.cull_import else None
+            return self._json(r)
+        if path.startswith("/api/cull/image/"):     # /api/cull/image/<thumb|view|full|face number>/<photo>
+            kind, iid = path.split("/")[4:6]
+            s = app.cull_session()
+            if iid not in s.items or not (kind in ("thumb", "view", "full") or kind.isdigit()):
+                return self._send(404, b"", "text/plain")
+            if kind in ("view", "full") and not s.wait_for(iid, kind):
+                return self._send(404, b"", "text/plain")
+            end = {"thumb": "_t", "view": "_v", "full": "_x"}.get(kind, f"_f{kind}")
+            with open(s.prefix(iid) + end + ".jpg", "rb") as f:
+                return self._send(200, f.read(), "image/jpeg", cache=True)
         if path == "/api/cache":
             return self._json(CACHE.usage(app.cache_dir))
         if path == "/api/adv-defaults":
@@ -1096,7 +1227,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, b"not found", "text/plain")
 
     def _catalog_payload(self, cat: Catalog):
-        return {"folder": cat.folder, "images": [cat.public(i) for i in cat.order]}
+        return {"folder": cat.folder, "images": [cat.public(i) for i in cat.order], "chosen": cat.include is not None}
 
     def _post(self):
         app = APPSTATE
@@ -1104,8 +1235,27 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body()
         if path == "/api/pick-folder":
             return self._json({"path": pick_folder()})
+        if path == "/api/cull/open":
+            s = app.cull_open(body["path"])
+            return self._json({"id": s.id, "root": s.root})
+        if path == "/api/cull/want":
+            app.cull_session().set_want(body.get("ids", []))
+            return self._json({"ok": True})
+        if path == "/api/cull/mark":
+            app.cull_session().mark(body.get("marks", {}))
+            return self._json({"ok": True})
+        if path == "/api/cull/import":
+            return self._json(app.cull_do_import(body))
+        if path == "/api/cull/import/cancel":
+            if app.cull_import:
+                app.cull_import.cancelled = True
+            return self._json({"ok": True})
+        if path == "/api/catalog":      # the folder the app has open now (an import opens one by itself)
+            return self._json({"catalog": self._catalog_payload(app._cat()), "recent": app.prefs.data["recent"]})
         if path == "/api/open":
-            cat = app.open_folder(body["path"])
+            if body.get("ask") and (wait := app.unprepared(body["path"])):
+                return self._json({"ask": wait})
+            cat = app.open_folder(body["path"], everything=bool(body.get("everything")))
             return self._json({"catalog": self._catalog_payload(cat), "recent": app.prefs.data["recent"],
                                "seq": app.seq})
         if path == "/api/cache/clear":
@@ -1123,6 +1273,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/update/restart":
             if any(not j["finished"] for j in app.jobs_public()):
                 return self._json({"error": "Exports are still running. Restart when they finish."}, 400)
+            if app.cull_import and not app.cull_import.finished:
+                return self._json({"error": "Photos are still being copied. Restart when that finishes."}, 400)
             restart_app(app)
             return self._json({"ok": True})
         if path == "/api/rescan":
@@ -1316,10 +1468,12 @@ def run_window(url: str, app: "App | None", on_ready=None):
     state = {"warned": 0.0}
 
     def on_closing():
-        busy = app is not None and any(not j["finished"] for j in app.jobs_public())
+        copying = app is not None and app.cull_import is not None and not app.cull_import.finished
+        busy = copying or (app is not None and any(not j["finished"] for j in app.jobs_public()))
         if busy and time.time() - state["warned"] > 8:
             state["warned"] = time.time()
             threading.Thread(target=lambda: win.evaluate_js(
+                "toast('Photos are still being copied — close the window again to quit and stop' , 6000)" if copying else
                 "toast('Exports are still running — close the window again to quit and cancel them', 6000)"),
                 daemon=True).start()
             return False
@@ -1344,6 +1498,8 @@ def _shutdown(app: "App | None"):
             app.catalog.save(force=True)
     except Exception:
         traceback.print_exc()
+    if app.cull:
+        app.cull.close()
     for pool in [app.preview_pool, app.export_pool, app.import_pool]:
         if pool is None:
             continue

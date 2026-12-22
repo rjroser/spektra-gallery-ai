@@ -3,13 +3,13 @@
 - `app/` is the source of truth for the editor. Edit it here, never inside an installed .app.
 - Every installed copy reads `updates/latest.json` from the `main` branch. Pushing it releases to all users,
   so publish only when the owner says to.
-- The private signing key is on the owner's Mac, in `Documents/Spektra Gallery Updates/PRIVATE - do not share`.
+- The private signing key is on the owner's Macs, in `~/Spektra Gallery Updates/PRIVATE - do not share` (the home folder, not Documents: iCloud syncs Documents).
   Never copy it here, print it or commit it. Sign on the Mac.
 
 ## Publish an update
 1. Change `app/`, and test it.
 2. `python3 publish.py prepare --src app --out updates --version X.Y --note "Plain-language change"`
-3. Copy `updates/pending.json` to the Mac's `Documents/Spektra Gallery Updates/` folder and, in that folder, run
+3. Copy `updates/pending.json` to the Mac's `~/Spektra Gallery Updates/` folder and, in that folder, run
    `python3 publish.py sign --key "PRIVATE - do not share/update-signing-key.txt" pending.json`
 4. `python3 publish.py finish --src app --out updates SIGNATURE` (refuses a wrong signature)
 5. Commit `app/` and `updates/`, and push to `main`. GitHub can take about 5 minutes to serve it.
@@ -17,6 +17,12 @@
 `boot.py` and `updater.py` live only in the .app and are not changed by updates. Changing them, adding a Python
 library or changing the model needs a new full build (`build/build.sh`), a higher `RUNTIME` in `updater.py`, and
 `--runtime N` on updates that depend on it.
+
+## Cull screen
+`app/cull.py` (reading cards, groups, importing), `app/faces.py` (eyes and focus) and `app/static/cull.js`. The face
+models are small, use the onnxruntime already in the .app, and ship inside normal updates in `app/face_models/`
+(`publish.py` leaves out folders named `models`). A folder's catalog may have an `include` list: only those photos are
+shown. Photos already prepared, edited or marked must never be dropped from it.
 
 ## First-launch tour
 `TOUR_VERSION` in `app/static/app.js` controls the welcome tour. The owner wants it to pop up again after
