@@ -73,6 +73,10 @@ DEFAULTS = {
     "couplers": 1.0,
     # finishing
     "saturation": 0.0,
+    # color wheels, applied last: [x, y, brightness], each -1..1 (x, y: position on the wheel)
+    "wheel_shadows": [0.0, 0.0, 0.0],
+    "wheel_midtones": [0.0, 0.0, 0.0],
+    "wheel_highlights": [0.0, 0.0, 0.0],
     # spatial / stochastic (full simulation; approximated live)
     "grain": True,
     "grain_size": 1.0,
@@ -100,6 +104,7 @@ GROUPS = {
     "wb": ["temp", "tint"],
     "enlarger": ["neg_exposure", "print_exposure", "y_filter", "m_filter", "preflash"],
     "tone": ["contrast", "couplers", "saturation"],
+    "wheels": ["wheel_shadows", "wheel_midtones", "wheel_highlights"],
     "effects": ["grain", "grain_size", "format", "halation", "scatter", "sharpen"],
     "advanced": ["adv"],
     "remove": ["heal"],
@@ -119,7 +124,21 @@ def normalize_settings(s: dict | None) -> dict:
     allowed = adv_paths()
     out["adv"] = {k: v for k, v in adv.items() if k in allowed} if isinstance(adv, dict) else {}
     out["heal"] = _clean_heal(out.get("heal"))
+    for k in GROUPS["wheels"]:
+        out[k] = _clean_wheel(out[k])
     return out
+
+
+def _clean_wheel(v) -> list[float]:
+    """[x, y, brightness] with (x, y) inside the wheel; anything unreadable is neutral."""
+    try:
+        x, y, level = (float(c) for c in v)
+    except (TypeError, ValueError):
+        return [0.0, 0.0, 0.0]
+    if not all(math.isfinite(c) for c in (x, y, level)):
+        return [0.0, 0.0, 0.0]
+    r = max(1.0, math.hypot(x, y))
+    return [round(x / r, 4), round(y / r, 4), round(min(1.0, max(-1.0, level)), 4)]
 
 
 # --------------------------------------------------------------------------
@@ -622,10 +641,48 @@ def to_mono(rgb: np.ndarray) -> np.ndarray:
 
 
 def finish(out: np.ndarray, s: dict) -> np.ndarray:
-    """Last step of every render path: monochrome for B&W stocks, otherwise saturation."""
-    if is_mono(s):
-        return to_mono(out)
-    return apply_saturation(out, float(s["saturation"]))
+    """Last step of every render path: monochrome for B&W stocks, otherwise saturation; then the color wheels.
+
+    The wheels come after the B&W conversion, so they can tone a B&W photo."""
+    out = to_mono(out) if is_mono(s) else apply_saturation(out, float(s["saturation"]))
+    return apply_wheels(out, s)
+
+
+def wheel_params(s: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Per-channel (lift, gamma exponent, gain) for the color wheels, or None when all are centred.
+
+    Mirrored in static/app.js (wheelParams). The wheel is laid out like a vectorscope (x = Cb, y = Cr,
+    Rec. 709), so pushing towards a colour adds that colour without changing brightness much."""
+    wheels = [s["wheel_shadows"], s["wheel_midtones"], s["wheel_highlights"]]
+    if not any(c for w in wheels for c in w):
+        return None
+    (ls, ms, hs) = (np.array([1.5748 * y, -0.1873 * x - 0.4681 * y, 1.8556 * x]) for x, y, _ in wheels)
+    lift = 0.12 * ls + 0.2 * wheels[0][2]
+    power = 2.0 ** -(0.5 * ms + wheels[1][2])
+    gain = 2.0 ** (0.3 * hs + 0.7 * wheels[2][2])
+    return lift.astype(np.float32), power.astype(np.float32), gain.astype(np.float32)
+
+
+@njit(parallel=True, fastmath=True, cache=True)
+def _apply_wheels_nb(img, lift, power, gain):
+    h, w, _ = img.shape
+    out = np.empty((h, w, 3), np.float32)
+    for y in prange(h):
+        for x in range(w):
+            for c in range(3):
+                v = min(max(img[y, x, c], np.float32(0.0)), np.float32(1.0))
+                v = gain[c] * (v + lift[c] * (np.float32(1.0) - v))
+                v = v ** power[c] if v > 0.0 else np.float32(0.0)
+                out[y, x, c] = min(v, np.float32(1.0))
+    return out
+
+
+def apply_wheels(rgb: np.ndarray, s: dict) -> np.ndarray:
+    """Shadows = lift (white stays put), midtones = gamma (both ends stay), highlights = gain (black stays)."""
+    p = wheel_params(s)
+    if p is None:
+        return rgb
+    return _apply_wheels_nb(np.ascontiguousarray(rgb, dtype=np.float32), *p)
 
 
 def apply_saturation(rgb: np.ndarray, sat: float) -> np.ndarray:

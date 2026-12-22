@@ -37,7 +37,7 @@ const S = {
 
 // ------------------------------------------------------------------ control schema
 const LABEL_GROUPS = { stock: 'Film & print stock', exposure: 'Exposure', wb: 'White balance', enlarger: 'Negative & enlarger',
-  tone: 'Tone & color', effects: 'Grain & optics', advanced: 'Diffusion filters & advanced', remove: 'AI removals', geometry: 'Crop & rotate' };
+  tone: 'Tone & color', wheels: 'Color wheels', effects: 'Grain & optics', advanced: 'Diffusion filters & advanced', remove: 'AI removals', geometry: 'Crop & rotate' };
 
 const SECTIONS = [
   { title: 'Film stock', rows: [
@@ -63,6 +63,7 @@ const SECTIONS = [
     { k: 'couplers', label: 'DIR couplers', min: 0, max: 2, step: 0.01, fmt: 2, tip: 'Inhibitor couplers: saturation and local contrast.' },
     { k: 'saturation', label: 'Saturation', min: -100, max: 100, step: 1, fmt: 0, tip: 'Post-scan saturation.' },
   ] },
+  { title: 'Color wheels', custom: 'wheels' },
   { title: 'Grain & optics', rows: [
     { k: 'grain', type: 'check', label: 'Film grain' },
     { k: 'grain_size', label: 'Grain size', min: 0.2, max: 4, step: 0.05, fmt: 2, tip: 'Silver-halide particle area relative to the stock ISO.' },
@@ -130,6 +131,18 @@ function sceneGains(s, autoEv) {
   const m = 2 ** ev / y;
   return g.map((v) => v * m);
 }
+// color wheels - mirror of engine.wheel_params
+const WHEELS = [['wheel_shadows', 'Shadows'], ['wheel_midtones', 'Midtones'], ['wheel_highlights', 'Highlights']];
+const wheelRGB = (x, y) => [1.5748 * y, -0.1873 * x - 0.4681 * y, 1.8556 * x];
+function wheelParams(s) {
+  const [a, b, c] = WHEELS.map(([k]) => s[k] || [0, 0, 0]);
+  if (![...a, ...b, ...c].some((v) => v)) return null;
+  return {
+    lift: wheelRGB(a[0], a[1]).map((v) => 0.12 * v + 0.2 * a[2]),
+    power: wheelRGB(b[0], b[1]).map((v) => 2 ** -(0.5 * v + b[2])),
+    gain: wheelRGB(c[0], c[1]).map((v) => 2 ** (0.3 * v + 0.7 * c[2])),
+  };
+}
 const FORMAT_MM = { half: 24, 35: 36, 645: 56, 66: 56, 67: 70, 69: 84, 45: 120 };
 function grainAmp(s) {
   const mm = FORMAT_MM[s.format] || 36;
@@ -145,6 +158,7 @@ uniform sampler2D uImg; uniform sampler2D uHalo; uniform sampler3D uLut;
 uniform vec2 uCanvas; uniform vec2 uOffset; uniform float uScale;
 uniform vec2 uRotSize; uniform vec4 uCrop; uniform int uRot;
 uniform vec3 uGains; uniform vec3 uBeforeGains; uniform float uHal; uniform float uSat; uniform float uMono;
+uniform float uWheels; uniform vec3 uLift; uniform vec3 uPower; uniform vec3 uGain;
 uniform float uCamK; uniform float uCamLod; uniform float uEnlK; uniform float uEnlLod;
 uniform float uGrainAmp; uniform float uGrainCells; uniform float uPxPerCell; uniform float uSeed;
 uniform int uMode; uniform float uLutN; uniform float uEvLo; uniform float uEvSpan; uniform vec3 uBg;
@@ -196,6 +210,7 @@ void main(){
   }
   if (uMono > 0.5) y = vec3(dot(y, vec3(0.2126, 0.7152, 0.0722)));   // B&W stock: neutral, mono grain
   else if (uSat != 0.0) { float l = dot(y, vec3(0.2126, 0.7152, 0.0722)); y = clamp(l + (y - l) * (1.0 + uSat / 100.0), 0.0, 1.0); }
+  if (uWheels > 0.5) y = clamp(pow(max(uGain * (y + uLift * (1.0 - y)), vec3(1e-9)), uPower), 0.0, 1.0);
   o = vec4(y, 1.0);
 }`;
 
@@ -272,6 +287,8 @@ class Renderer {
     gl.uniform4f(u.uCrop, ...P.crop); gl.uniform1i(u.uRot, P.rot);
     gl.uniform3f(u.uGains, ...P.gains); gl.uniform3f(u.uBeforeGains, ...P.beforeGains);
     gl.uniform1f(u.uHal, P.hal); gl.uniform1f(u.uSat, P.sat); gl.uniform1f(u.uMono, P.mono ? 1 : 0);
+    gl.uniform1f(u.uWheels, P.wheels ? 1 : 0);
+    if (P.wheels) { gl.uniform3f(u.uLift, ...P.wheels.lift); gl.uniform3f(u.uPower, ...P.wheels.power); gl.uniform3f(u.uGain, ...P.wheels.gain); }
     gl.uniform1f(u.uCamK, P.camK || 0); gl.uniform1f(u.uCamLod, P.camLod || 0);
     gl.uniform1f(u.uEnlK, P.enlK || 0); gl.uniform1f(u.uEnlLod, P.enlLod || 0);
     gl.uniform1f(u.uGrainAmp, P.grainAmp); gl.uniform1f(u.uGrainCells, P.grainCells);
@@ -433,7 +450,7 @@ function render() {
   const P = {
     offset: v.offset, scale: v.scale, rotSize: g.rotSize, crop: g.crop, rot: g.rot,
     gains: sceneGains(s, im.auto_ev), beforeGains: [2 ** (im.auto_ev || 0), 2 ** (im.auto_ev || 0), 2 ** (im.auto_ev || 0)],
-    hal: s.halation, sat: s.saturation, mono: isMono(s), ...diffusionUniforms(s, e),
+    hal: s.halation, sat: s.saturation, mono: isMono(s), wheels: wheelParams(s), ...diffusionUniforms(s, e),
     grainAmp: s.grain ? grainAmp(s) : 0, grainCells: cells, pxPerCell: v.scale * frameLong / cells,
     seed: hashStr(im.id) * 1000, mode: S.before ? 1 : 0,
   };
@@ -611,6 +628,7 @@ function buildControls() {
     };
     const body = $('.sb', el);
     if (sec.custom === 'heal') buildHealPanel(body);
+    if (sec.custom === 'wheels') buildWheels(body);
     if (sec.custom === 'crop') {
       body.innerHTML = `<div class="tools">
         <button id="t-crop" title="Crop tool (R)">Crop tool</button>
@@ -709,6 +727,57 @@ async function autoWB() {
   const one = n === 1 ? map[Object.keys(map)[0]] : null;
   applySettingsMap(map, one ? `Auto white balance: temperature ${sg(one.temp)}, tint ${sg(one.tint)}` : `Auto white balance → ${n} photos`);
 }
+// Color wheels: drag anywhere on a wheel to nudge it from where it is (half speed, Shift = finer), as in Resolve
+function buildWheels(body) {
+  const stops = Array.from({ length: 25 }, (_, i) => {   // the ring shows the color each direction adds
+    const t = (90 - i * 15) * Math.PI / 180; const c = wheelRGB(Math.cos(t), Math.sin(t));
+    const lo = Math.min(...c), hi = Math.max(...c);
+    return `rgb(${c.map((v) => Math.round(45 + 185 * (v - lo) / (hi - lo))).join(' ')}) ${i * 15}deg`;
+  }).join(',');
+  body.innerHTML = `<div class="wheels">${WHEELS.map(([k, label]) => `<div class="wheel" data-w="${k}">
+      <label title="Double-click to reset">${label}</label>
+      <div class="disc" title="Drag towards a color to add it. Hold Shift for finer moves. Double-click to reset the color." style="--ring: conic-gradient(${stops})"><i></i></div>
+      <input type="range" min="-100" max="100" step="1" title="${label} brightness. Double-click to reset.">
+      <input type="number" min="-100" max="100" step="1" title="${label} brightness"></div>`).join('')}</div>
+    <div class="tools"><button id="t-wheels-reset">Reset wheels</button></div>`;
+  $('#t-wheels-reset', body).onclick = () => { WHEELS.forEach(([k]) => setParam(k, [0, 0, 0], { commit: false })); commitTxn(); };
+  for (const el of $$('.wheel', body)) {
+    const k = el.dataset.w; const disc = $('.disc', el), rng = $('input[type=range]', el), num = $('input[type=number]', el);
+    const cur = () => { const im = activeImg(); return (im && im.settings[k]) || [0, 0, 0]; };
+    const setLevel = (v, opts) => { const [x, y] = cur(); setParam(k, [x, y, clamp(v, -100, 100) / 100], opts); };
+    let drag = null;
+    disc.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault(); disc.setPointerCapture(e.pointerId);
+      const [x, y] = cur(); drag = { x, y, px: e.clientX, py: e.clientY };
+    });
+    disc.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const f = (e.shiftKey ? 0.125 : 0.5) / (disc.clientWidth / 2);
+      drag.x += (e.clientX - drag.px) * f; drag.y -= (e.clientY - drag.py) * f; drag.px = e.clientX; drag.py = e.clientY;
+      const r = Math.max(1, Math.hypot(drag.x, drag.y)); drag.x /= r; drag.y /= r;
+      setParam(k, [+drag.x.toFixed(4), +drag.y.toFixed(4), cur()[2]], { commit: false });
+    });
+    const end = () => { if (drag) { drag = null; commitTxn(); } };
+    disc.addEventListener('pointerup', end); disc.addEventListener('pointercancel', end);
+    disc.addEventListener('dblclick', () => setParam(k, [0, 0, cur()[2]]));
+    rng.addEventListener('input', () => setLevel(+rng.value, { commit: false }));
+    rng.addEventListener('change', () => commitTxn());
+    rng.addEventListener('dblclick', () => setLevel(0));
+    num.addEventListener('change', () => setLevel(+num.value || 0));
+    $('label', el).addEventListener('dblclick', () => setParam(k, [0, 0, 0]));
+  }
+}
+function syncWheels(s, others) {
+  for (const el of $$('#controls .wheel')) {
+    const k = el.dataset.w; const [x, y, level] = s[k] || [0, 0, 0];
+    el.classList.toggle('mixed', others.length > 1 && others.some((o) => JSON.stringify(o[k]) !== JSON.stringify(others[0][k])));
+    const dot = $('.disc i', el); dot.style.left = `${50 + 44 * x}%`; dot.style.top = `${50 - 44 * y}%`;
+    const rng = $('input[type=range]', el), num = $('input[type=number]', el);
+    rng.value = Math.round(level * 100);
+    if (document.activeElement !== num) num.value = Math.round(level * 100);
+  }
+}
 function syncControls() {
   const im = activeImg();
   $('#controls').classList.toggle('disabled-panel', !im || im.status !== 'ready');
@@ -728,6 +797,7 @@ function syncControls() {
       if (document.activeElement !== num) num.value = fmtVal(r, v);
     }
   }
+  syncWheels(s, others);
   syncAdvanced(s);
   syncHealPanel();
   const al = $('#autoev-label'); if (al) al.textContent = `Auto exposure (${(im.auto_ev >= 0 ? '+' : '') + (im.auto_ev || 0).toFixed(2)} EV)`;
@@ -1332,7 +1402,7 @@ async function setMeta(field, value) {
 
 // ------------------------------------------------------------------ copy / paste / sync / presets
 function groupKeys(groups) { return groups.flatMap((g) => S.init.groups[g]); }
-const DEFAULT_COPY_GROUPS = ['stock', 'exposure', 'wb', 'enlarger', 'tone', 'effects', 'advanced'];
+const DEFAULT_COPY_GROUPS = ['stock', 'exposure', 'wb', 'enlarger', 'tone', 'wheels', 'effects', 'advanced'];
 function copySettings(groups = DEFAULT_COPY_GROUPS) {
   const im = activeImg(); if (!im) return;
   const keys = groupKeys(groups);
@@ -1430,7 +1500,7 @@ function buildPresets() {
 function savePresetDialog() {
   const im = activeImg(); if (!im) return toast('Select a photo first');
   modal(`<h2>New preset from “${im.name}”</h2><div class="mrow"><span>Name</span><input type="text" id="pn" value="${stockName(im.settings.film)} look"></div>
-    <div class="checks">${Object.keys(S.init.groups).map((g) => `<label class="check"><input type="checkbox" value="${g}" ${['stock', 'enlarger', 'tone', 'effects'].includes(g) ? 'checked' : ''}> ${LABEL_GROUPS[g]}</label>`).join('')}</div>
+    <div class="checks">${Object.keys(S.init.groups).map((g) => `<label class="check"><input type="checkbox" value="${g}" ${['stock', 'enlarger', 'tone', 'wheels', 'effects'].includes(g) ? 'checked' : ''}> ${LABEL_GROUPS[g]}</label>`).join('')}</div>
     <div class="actions"><button data-a="cancel">Cancel</button><button class="primary" data-a="ok">Save preset</button></div>`, (root, close) => {
     const n = $('#pn', root); n.focus(); n.select();
     $('[data-a=cancel]', root).onclick = close;
@@ -1656,16 +1726,17 @@ function helpDialog() {
 // Shown once, the first time the app opens. Skip or finish saves TOUR_VERSION as seen in prefs.json;
 // "Take the tour" in the ? window replays it. When an update has major changes, update the steps and raise
 // TOUR_VERSION: everyone sees the tour once more after installing it.
-const TOUR_VERSION = 2;
+const TOUR_VERSION = 3;
 const TOUR_STEPS = [
   { title: 'Welcome to Spektra Gallery AI', text: 'A quick tour of the main buttons. It takes about a minute, and you can skip it at any time.' },
   { el: '#btn-folder', title: 'Open your photos', text: 'Pick a folder of photos here (⌘O). RAW, TIFF, JPEG and PNG all work, and your original files are never changed. Your recent folders are listed here too.' },
-  { el: '#view-seg [data-view=cull]', title: 'New: Cull before you import', text: 'Look through a memory card or folder right away. The app groups similar shots and points out closed eyes and missed focus. Press P to pick and X to reject, then import only the photos you picked. Press C to open it.' },
+  { el: '#view-seg [data-view=cull]', title: 'Cull before you import', text: 'Look through a memory card or folder right away. The app groups similar shots and points out closed eyes and missed focus. Press P to pick and X to reject, then import only the photos you picked. Press C to open it.' },
   { el: '#view-seg', title: 'Library and Develop', text: 'Library shows all your photos as a grid. Develop is where you edit one photo up close. Press G for Library and D for Develop.' },
   { el: '.filters', title: 'Rate and filter', text: 'Press 1 to 5 to give a photo stars, P to pick it and X to reject it. These menus then show only the photos you want, like 4 stars and up.' },
   { el: '#left .panel:first-child', title: 'Edit many photos at once', text: 'Copy the look of one photo and Paste it onto all the selected ones. Sync… lets you choose which settings to share.' },
   { el: '#left .panel.grow', title: 'Presets', text: 'Hover over a preset to preview it on your photo, and click to apply it. The ＋ button saves your current look as a new preset.' },
   { el: '#right', title: 'Editing controls', text: 'Film stock, exposure, colour, grain and more. Every change is saved automatically. ⌘Z undoes, and the \\ key shows before and after. In Develop, press Q to paint away anything with AI Remove.' },
+  { el: '#controls .wheels', title: 'New: Color wheels', text: 'Tint the shadows, midtones and highlights separately. Drag a wheel towards a color to add it, and use the slider under it to make that range brighter or darker. Double-click a wheel to reset it.' },
   { el: '#btn-export', title: 'Export', text: 'Save finished photos as JPEG, TIFF or PNG (⌘⇧E). Exports run in the background while you keep working.' },
   { el: '#btn-help', title: 'Forgot a shortcut?', text: 'Click ? or press the ? key for the full list of keyboard shortcuts. You can replay this tour from there too.' },
 ];
@@ -1692,6 +1763,7 @@ function startTour() {
     $('[data-a=next]', card).textContent = i === 0 ? 'Show me' : i === TOUR_STEPS.length - 1 ? 'Done' : 'Next';
     $('[data-a=skip]', card).classList.toggle('hidden', i === TOUR_STEPS.length - 1);
     const t = st.el && $(st.el);
+    if (t) t.scrollIntoView({ block: 'nearest' });
     const r = t && t.getBoundingClientRect();
     const W = window.innerWidth, H = window.innerHeight;
     if (!r || !r.width) {   // nothing to point at: a centred card on a dimmed window

@@ -54,6 +54,14 @@ values, as one undoable step. It neutralizes the light before the film stock, so
 
 Settings are saved per folder in `~/Library/Application Support/SpektraGalleryAI`. Your original files are never modified.
 
+## Color wheels
+Three wheels tint the **shadows**, **midtones** and **highlights**, like the primary wheels (lift, gamma, gain) in
+DaVinci Resolve. Drag towards a color to add it; hold Shift for finer moves. The slider under each wheel makes that
+range brighter or darker. Double-click a wheel, slider or name to reset it.
+* They are applied last, after the film, print and grain, and are identical in the live preview and in exports.
+* On black & white film they tone the photo (warm highlights, cool shadows).
+* Copy, Sync and presets include them as "Color wheels".
+
 ## AI Remove
 Press **Q** in Develop (or use **AI Remove → Remove tool**) and paint over anything: people, signs, wires, dust, blemishes.
 **LaMa**, an open-source inpainting model (Apache-2.0), fills it in from the surroundings. It runs locally on your Mac,

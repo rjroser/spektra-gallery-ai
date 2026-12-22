@@ -176,6 +176,19 @@ input[type=range].wb-t::-webkit-slider-runnable-track { background: linear-gradi
 input[type=range].wb-g::-webkit-slider-runnable-track { background: linear-gradient(90deg, #5fbf6a, #c9c9c9, #c862c4); }
 input[type=range].f-y::-webkit-slider-runnable-track { background: linear-gradient(90deg, #e3cf4a, #c9c9c9, #6b78d8); }
 input[type=range].f-m::-webkit-slider-runnable-track { background: linear-gradient(90deg, #d560b8, #c9c9c9, #5fbf6a); }
+/* color wheels */
+.wheels { scroll-margin: 40px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 4px; }
+.wheel { display: flex; flex-direction: column; align-items: center; min-width: 0; }
+.wheel label { color: var(--dim); font-size: 11.5px; margin-bottom: 6px; cursor: default; }
+.wheel label:hover { color: var(--text); }
+.wheel.mixed label::after { content: " •"; color: var(--accent); }
+.wheel .disc { position: relative; width: 100%; aspect-ratio: 1; border-radius: 50%; cursor: grab; touch-action: none; margin-bottom: 6px;
+  background: linear-gradient(#ffffff1f, #ffffff1f) 50% 50% / 1px 88% no-repeat, linear-gradient(#ffffff1f, #ffffff1f) 50% 50% / 88% 1px no-repeat,
+    radial-gradient(closest-side, #26292c 15%, #26292cd9 60%, #26292c99 88%, transparent 90%), var(--ring); }
+.wheel .disc:active { cursor: grabbing; }
+.wheel .disc i { position: absolute; left: 50%; top: 50%; width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px; border-radius: 50%;
+  border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.6); pointer-events: none; }
+.wheel input[type=number] { width: 50px; padding: 2px 4px; text-align: center; font-variant-numeric: tabular-nums; font-size: 11.5px; margin-top: 2px; }
 .sub { color: var(--dim); font-size: 11px; margin: 2px 0 4px 102px; }
 .tools { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 6px; }
 .tools button { padding: 4px 8px; }
