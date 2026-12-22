@@ -405,14 +405,14 @@ function cullSuggest() {
   const bad = (i) => i.eyes === 'closed' || i.focus === 'blurry';
   const n = {
     best: open.filter((i) => i.best && !cGroup(i.id).some((id) => cItem(id).flag > 0)), single: open.filter((i) => cGroup(i.id).length === 1 && !bad(i)),
-    eyes: open.filter((i) => i.eyes === 'closed'), blur: open.filter((i) => i.focus === 'blurry'),
+    eyes: open.filter((i) => i.eyes === 'closed' && !i.best), blur: open.filter((i) => i.focus === 'blurry'),
   };
   const left = C.progress ? C.progress.total - C.progress.checked : 0;
   const row = (k, on, text, small) => `<label class="check c-opt"><input type="checkbox" data-k="${k}" ${on && n[k].length ? 'checked' : ''} ${n[k].length ? '' : 'disabled'}><span>${text} <b>(${n[k].length})</b><small>${small}</small></span></label>`;
   modal(`<h2>Suggest picks</h2><p class="hint">Marks photos you haven't marked yet. Nothing is deleted, and ⌘Z undoes it all.</p>
     ${row('best', true, 'Pick the best of each group', 'From similar shots: everyone\'s eyes open, then the sharpest')}
     ${row('single', false, 'Pick photos with no similar shots', 'Leaves out blurry ones and closed eyes')}
-    ${row('eyes', false, 'Reject photos with closed eyes', 'Unless it is still the best of its group')}
+    ${row('eyes', false, 'Reject photos with closed eyes', 'Unless it is the best of its group')}
     ${row('blur', false, 'Reject blurry photos', 'Skip this if you like some blur on purpose')}
     ${left ? `<div class="note">${plural(left, 'photo')} still being checked. You can run this again later.</div>` : ''}
     <div class="actions"><button data-a="cancel">Cancel</button><button class="primary" data-a="ok">Mark photos</button></div>`, (root, close) => {
