@@ -129,7 +129,9 @@ def check_face(im, face: dict) -> dict:
     seen = [s for s in EYES if widths[s] > 0.55 * widest]
     out["eye_at"] = [pts[list(EYES[s])].mean(0).tolist() for s in seen]
     out["focus"] = eye_focus(im, pts, seen)
-    if widest < MIN_EYE * max(1.0, out["focus"] or 1.0):      # blurred open eyes look closed to the model
+    # blurred open eyes look closed to the model. Judged on the whole face: closed eyes have few edges of their own
+    blur = blur_sigma(_gray(im, (x, y, x + w, y + h)))
+    if widest < MIN_EYE * max(1.0, blur or 1.0):
         return out
     shut = [eye_closed(float(blend[BLINK[s]]), _openness(pts[list(EYES[s])])) for s in seen]
     out["closed"] = round(max(shut), 3)     # one shut eye is enough to spoil a photo
