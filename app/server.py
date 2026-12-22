@@ -123,6 +123,7 @@ def export_workers(prefs: "Prefs") -> int:
 
 class Updates:
     """In-app updates: what is running, what is published, and installing it."""
+    REMIND = 24 * 3600   # seconds until an update the user put off is offered again
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -137,6 +138,14 @@ class Updates:
         return {"current": self.current, "installed": self.installed,
                 "available": m["version"] if newer else None, "notes": m.get("notes", []) if newer else [],
                 "full_download": m.get("download_page", "") if newer and int(m.get("runtime", 1)) > updater.RUNTIME else None}
+
+    def prompt(self, later: dict) -> bool:
+        """Whether to offer the published version now. `later` is the version last put off, and when."""
+        version = self.status()["available"]
+        if not version:
+            return False
+        waited = time.time() - float(later.get("at", 0))
+        return later.get("version") != version or not 0 <= waited < self.REMIND
 
     def check(self, force: bool = False) -> dict:
         with self.lock:
@@ -1340,9 +1349,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"freed": CACHE.clear(app.cache_dir), **CACHE.usage(app.cache_dir)})
         if path == "/api/update/check":
             try:
-                return self._json(UPDATER.check(bool(body.get("force"))))
+                st = UPDATER.check(bool(body.get("force")))
+                return self._json({**st, "prompt": UPDATER.prompt(app.prefs.data.get("update_later", {}))})
             except Exception as e:  # noqa: BLE001  (offline, or nothing published yet)
                 return self._json({**UPDATER.status(), "error": str(e)})
+        if path == "/api/update/later":   # the update window was closed without installing
+            app.prefs.data["update_later"] = {"version": str(body["version"]), "at": time.time()}
+            app.prefs.save()
+            return self._json({"ok": True})
         if path == "/api/update/install":
             try:
                 return self._json(UPDATER.install())

@@ -12,7 +12,8 @@ install. It reopens the last folder you worked on. Logs go to `~/Library/Logs/Sp
 Needs an Apple silicon Mac with macOS 14 or later.
 
 ## Updates
-When a new version is published, **Update available** appears at the top right. Install it, then restart. You can also
+When a new version is published, a window offers to install it, as soon as you pause for a moment. Install it, then
+restart. If you choose **Later**, it asks again after a day, and **Update available** stays at the top right. You can also
 check by hand under **?** > **Check for updates**. Updates are signed: the app refuses anything not signed with the
 publisher's key. An update that fails to start twice is skipped and the previous version is used.
 

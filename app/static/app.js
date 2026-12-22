@@ -1788,10 +1788,10 @@ function toggleZoom(e) {
 }
 
 // ------------------------------------------------------------------ modals
-function modal(html, setup) {
+function modal(html, setup, onClose) {
   const bg = document.createElement('div'); bg.className = 'modal-bg';
   bg.innerHTML = `<div class="modal">${html}</div>`;
-  const close = () => { bg.remove(); document.removeEventListener('keydown', esc, true); };
+  const close = () => { bg.remove(); document.removeEventListener('keydown', esc, true); onClose && onClose(); };
   const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
   document.addEventListener('keydown', esc, true);
   bg.addEventListener('mousedown', (e) => { if (e.target === bg) close(); });
@@ -2105,12 +2105,25 @@ async function checkUpdates(manual) {
   S.update = u;
   b.classList.toggle('hidden', !(u.available || u.installed));
   b.textContent = u.installed && !u.available ? 'Restart to update' : 'Update available';
-  if (!manual) return;
+  if (!manual) { if (u.prompt) promptUpdate(); return; }
   if (u.available || u.installed) updateDialog();
   else toast(u.error ? "Couldn't check for updates. Try again later." : `You have the latest version (${u.current})`, 3500);
 }
+// A new version opens its window by itself, but only once nothing else is going on: no other window or the tour
+// open, not cropping or removing, and a few seconds without a key, click or drag.
+let lastInput = 0, promptTimer = 0;
+for (const t of ['keydown', 'pointerdown', 'pointermove', 'pointerup', 'wheel', 'input'])
+  document.addEventListener(t, (e) => { if (t !== 'pointermove' || e.buttons) lastInput = Date.now(); }, { capture: true, passive: true });
+function promptUpdate() {
+  clearTimeout(promptTimer);
+  if (!S.update || !S.update.available) return;
+  const typing = document.activeElement && document.activeElement.matches('input:not([type=range]):not([type=checkbox]), textarea');
+  const busy = $('#modal-root').children.length || $('.popover:not(.hidden)') || typing || S.cropMode || S.healMode || Date.now() - lastInput < 4000;
+  if (busy) promptTimer = setTimeout(promptUpdate, 1500); else updateDialog();
+}
 function updateDialog() {
   const u = S.update; if (!u) return;
+  clearTimeout(promptTimer);
   const ready = u.installed && !u.available;
   const notes = (u.notes || []).map((n) => `<li>${esc_(n)}</li>`).join('');
   modal(`<h2>${ready ? 'Update installed' : `Version ${esc_(u.available)} is available`}</h2>
@@ -2131,7 +2144,7 @@ function updateDialog() {
         close(); checkUpdates(false).then(updateDialog);
       } catch (e) { $('#up-msg', m).textContent = e.message; go.disabled = false; go.textContent = 'Try again'; }
     };
-  });
+  }, () => { if (!ready && S.update.available) api.postJSON('/api/update/later', { version: u.available }).catch(() => {}); });
 }
 
 // ------------------------------------------------------------------ boot
@@ -2164,6 +2177,6 @@ async function boot() {
   pollLoop();
   $('#btn-update').onclick = updateDialog;
   if ((S.init.tour_seen || 0) < TOUR_VERSION) setTimeout(startTour, 600);
-  setTimeout(() => checkUpdates(false), 3000); setInterval(() => checkUpdates(false), 6 * 3600 * 1000);
+  setTimeout(() => checkUpdates(false), 3000); setInterval(() => checkUpdates(false), 1800 * 1000);   // the server asks GitHub at most once an hour
 }
 boot();
