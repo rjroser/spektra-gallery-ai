@@ -16,7 +16,7 @@ import numpy as np
 MODELS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "face_models")
 DETECT_LONG = 1280      # faces are looked for at this size: finds faces down to about 1% of the frame's long edge
 MAX_FACES = 24
-MIN_EYE_PX = 14         # eye width below which "open or closed" would be a guess
+MIN_EYE = 18            # eye width, in units of its blur, below which "open or closed" would be a guess
 
 # eye outline points: outer corner, two on the upper lid, inner corner, two on the lower lid
 EYES = {"right": (33, 160, 158, 133, 153, 144), "left": (263, 387, 385, 362, 380, 373)}
@@ -129,7 +129,7 @@ def check_face(im, face: dict) -> dict:
     seen = [s for s in EYES if widths[s] > 0.55 * widest]
     out["eye_at"] = [pts[list(EYES[s])].mean(0).tolist() for s in seen]
     out["focus"] = eye_focus(im, pts, seen)
-    if widest < MIN_EYE_PX:
+    if widest < MIN_EYE * max(1.0, out["focus"] or 1.0):      # blurred open eyes look closed to the model
         return out
     shut = [eye_closed(float(blend[BLINK[s]]), _openness(pts[list(EYES[s])])) for s in seen]
     out["closed"] = round(max(shut), 3)     # one shut eye is enough to spoil a photo

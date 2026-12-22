@@ -326,7 +326,7 @@ function cullSide(it) {
     <h3 class="gap">${!it.checked ? (it.status === 'error' ? '' : 'Checking eyes and focus…') : faces.length ? `Faces (${faces.length})` : 'No faces found'}</h3>
     ${it.checked && !faces.length && it.focus ? `<div>${pill(focus[it.focus], 'Focus')}</div>` : ''}
     <div class="c-faces${faces.length > 2 ? ' many' : ''}">${worst.map(([f, i]) => `<div class="c-face" data-i="${i}" title="Click to zoom in on this face"><img src="${cUrl(i, it.id)}" draggable="false">
-      <div>${pill(eyes[f.eyes], 'Eyes')}${pill(focus[f.focus])}${f.eyes || f.focus ? '' : '<span class="pill">Too small to tell</span>'}</div></div>`).join('')}</div>`;
+      <div>${f.eyes ? pill(eyes[f.eyes], 'Eyes') : '<span class="pill">Eyes hard to see</span>'}${pill(focus[f.focus])}</div></div>`).join('')}</div>`;
   $$('.c-face', s).forEach((b) => (b.onclick = () => { if (C.mode !== 'loupe') C.mode = 'loupe'; C.zoom = cEyes(faces[+b.dataset.i]); cullRender(); }));
 }
 function cullStrip() {
