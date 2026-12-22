@@ -23,6 +23,10 @@ publisher's key. An update that fails to start twice is skipped and the previous
 * **Real simulation in the background.** About 0.7 s after you stop dragging, the full physical spektrafilm render
   (grain, halation, DIR-coupler diffusion, glare, sharpening) runs at screen size in a worker process and replaces the
   preview. The badge shows "✓ Full simulation". Press `A` to turn this off.
+* **Exports use every performance core.** A full-resolution full simulation is split into 1536 px tiles, and the
+  tiles render at the same time in separate processes, one per performance core of the Apple chip (as many as memory
+  allows, about 3 GB each). A single photo exports several times faster, and a batch keeps every core busy. The
+  Export dialog's **Processor cores** setting can use fewer, to keep the Mac responsive.
 * **Import once.** RAWs are demosaiced at half size, then cached as linear previews and thumbnails in
   `~/Library/Caches/SpektraGalleryAI`. When the app opens, previews unused for 30 days are removed, then the least
   recently used ones until the total is under 15 GB. The open folder is always kept. To clear them by hand, click the
@@ -31,7 +35,7 @@ publisher's key. An update that fails to start twice is skipped and the previous
 ## Lightroom-style workflow
 Library grid, filmstrip, star ratings (0–5), pick/reject (P/X/U), filters, copy/paste (⌘C / ⌘⇧C / ⌘V),
 paste-previous (⌘⌥V), Sync… (⌘⇧S), Auto Sync, presets with hover preview, crop with aspect lock, rotate, undo/redo,
-before/after (`\`), and a background export queue with parallel workers.
+before/after (`\`), and a background export queue that uses every performance core.
 **Auto white balance** (button under Temperature/Tint, or ⇧⌘U) measures the light in each photo and sets
 Temperature and Tint so whites and greys come out neutral. It works on every selected photo at once, each with its own
 values, as one undoable step. It neutralizes the light before the film stock, so the stock's own colour still shows. Press `?` in the app for every shortcut.

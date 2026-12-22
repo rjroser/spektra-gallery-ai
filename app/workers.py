@@ -65,10 +65,21 @@ def accurate_preview(preview_path: str, settings: dict, auto_ev: float, long_edg
 
 
 def export_one(src: str, settings: dict, auto_ev: float, out_path: str, opts: dict) -> dict:
+    """Export one photo in this process (exports use export_prepare/export_tile/export_finish instead)."""
+    r = export_prepare(src, settings, auto_ev, out_path, opts, None)
+    return r["done"]
+
+
+# A full-resolution full-simulation export runs in three steps, so one photo can use every core:
+#   export_prepare  decode, AI removals, crop, lens glow; writes the padded image to tmp_dir
+#   export_tile     simulates one tile (many run at once, in different processes)
+#   export_finish   puts the tiles together and saves the file
+# Smaller exports (and Fast mode) finish in export_prepare.
+
+def export_prepare(src: str, settings: dict, auto_ev: float, out_path: str, opts: dict,
+                   tmp_dir: str | None) -> dict:
     import contextlib
     import engine
-    from spektrafilm.utils.io import save_image_oiio
-    t = time.time()
     s = engine.normalize_settings(settings)
     long_edge = opts.get("long_edge") or None
     with contextlib.redirect_stdout(io.StringIO()):
@@ -77,9 +88,53 @@ def export_one(src: str, settings: dict, auto_ev: float, out_path: str, opts: di
             lin = engine.apply_heal(lin, s["heal"])  # AI removals at full resolution
         if opts.get("mode") == "fast":
             out = engine.render_fast(lin, s, auto_ev, long_edge=long_edge, effects=True, seed=hash(out_path) & 0xFFFF)
-        else:
-            out = engine.render_full(lin, s, auto_ev, long_edge=long_edge)
-    del lin
+            del lin
+            return {"done": _save(out, out_path, opts)}
+        img, frac = engine.prepare_full(lin, s, auto_ev, long_edge)
+        del lin
+        if not engine.needs_tiles(img):
+            out = engine.finish(engine.render_untiled(img, s, frac), s)
+            return {"done": _save(out, out_path, opts)}
+        if tmp_dir is None:
+            out = engine.finish(engine._render_full_tiled(img, s, frac), s)
+            return {"done": _save(out, out_path, opts)}
+        padded, enl_delta, plan = engine.tile_setup(img, s, frac)
+    del img
+    os.makedirs(tmp_dir, exist_ok=True)
+    np.save(os.path.join(tmp_dir, "in.npy"), padded)
+    del padded
+    if enl_delta is not None:
+        np.save(os.path.join(tmp_dir, "glow.npy"), enl_delta)
+    np.lib.format.open_memmap(os.path.join(tmp_dir, "out.npy"), mode="w+", dtype=np.float32,
+                              shape=(plan["H"], plan["W"], 3)).flush()
+    return {"plan": plan, "tiles": [(ty, tx) for ty in range(plan["ny"]) for tx in range(plan["nx"])]}
+
+
+def export_tile(tmp_dir: str, settings: dict, plan: dict, ty: int, tx: int) -> None:
+    import contextlib
+    import engine
+    s = engine.normalize_settings(settings)
+    padded = np.load(os.path.join(tmp_dir, "in.npy"), mmap_mode="r")
+    out = np.load(os.path.join(tmp_dir, "out.npy"), mmap_mode="r+")
+    with contextlib.redirect_stdout(io.StringIO()):
+        engine.render_tile(padded, out, s, plan, ty, tx)
+    out.flush()
+    del out, padded
+
+
+def export_finish(tmp_dir: str, settings: dict, out_path: str, opts: dict) -> dict:
+    import engine
+    s = engine.normalize_settings(settings)
+    out = np.load(os.path.join(tmp_dir, "out.npy"))
+    glow = os.path.join(tmp_dir, "glow.npy")
+    out = engine.finish(engine.tile_assemble(out, np.load(glow) if os.path.exists(glow) else None), s)
+    return _save(out, out_path, opts)
+
+
+def _save(out: np.ndarray, out_path: str, opts: dict) -> dict:
+    import contextlib
+    import engine
+    from spektrafilm.utils.io import save_image_oiio
     fmt = opts.get("format", "jpg")
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     if fmt == "jpg":
@@ -91,7 +146,7 @@ def export_one(src: str, settings: dict, auto_ev: float, out_path: str, opts: di
         with contextlib.redirect_stdout(io.StringIO()):
             save_image_oiio(out_path, out.astype(np.float32), bit_depth=16 if fmt == "tif16" else 8,
                             color_space="sRGB", cctf_encoding=True)
-    return {"path": out_path, "seconds": round(time.time() - t, 1), "w": int(out.shape[1]), "h": int(out.shape[0])}
+    return {"path": out_path, "w": int(out.shape[1]), "h": int(out.shape[0])}
 
 
 def _srgb_icc() -> bytes | None:

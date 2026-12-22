@@ -1016,22 +1016,30 @@ def halo_source(lin: np.ndarray) -> np.ndarray:
 # --------------------------------------------------------------------------
 # render paths
 
-def render_full(lin: np.ndarray, s: dict, auto_ev: float, long_edge: int | None = None) -> np.ndarray:
-    """Full physical spektrafilm simulation. Returns display sRGB float in [0, 1]."""
-    from spektrafilm import Simulator, digest_params
+def prepare_full(lin: np.ndarray, s: dict, auto_ev: float, long_edge: int | None = None) -> tuple[np.ndarray, float]:
+    """Rotate, crop, resize and apply exposure/white balance: the input of the full simulation."""
     img, frac = apply_geometry(lin, s)
     if long_edge:
         img = resize_long(img, int(long_edge))
-    img = (img * scene_gains(s, auto_ev)[None, None, :]).astype(np.float32)
-    H, W = img.shape[:2]
-    if H * W <= TILE_MAX_PIXELS:
-        from spektrafilm import Simulator
-        params = make_params(s, crop_long_frac=frac)
-        out = Simulator(params).process(img.astype(np.float64))
-        out = np.clip(np.asarray(out, dtype=np.float32), 0.0, 1.0)
-    else:
-        out = _render_full_tiled(img, s, frac)
-    return finish(out, s)
+    return (img * scene_gains(s, auto_ev)[None, None, :]).astype(np.float32), frac
+
+
+def needs_tiles(img: np.ndarray) -> bool:
+    return img.shape[0] * img.shape[1] > TILE_MAX_PIXELS
+
+
+def render_full(lin: np.ndarray, s: dict, auto_ev: float, long_edge: int | None = None) -> np.ndarray:
+    """Full physical spektrafilm simulation. Returns display sRGB float in [0, 1]."""
+    img, frac = prepare_full(lin, s, auto_ev, long_edge)
+    if not needs_tiles(img):
+        return finish(render_untiled(img, s, frac), s)
+    return finish(_render_full_tiled(img, s, frac), s)
+
+
+def render_untiled(img: np.ndarray, s: dict, frac: float) -> np.ndarray:
+    from spektrafilm import Simulator
+    out = Simulator(make_params(s, crop_long_frac=frac)).process(img.astype(np.float64))
+    return np.clip(np.asarray(out, dtype=np.float32), 0.0, 1.0)
 
 
 TILE_MAX_PIXELS = 3_400_000   # above this, simulate in tiles (spektrafilm peaks ~1 GB per MP)
@@ -1041,8 +1049,8 @@ CAM_DIFF = "camera.diffusion_filter.active"
 ENL_DIFF = "enlarger.diffusion_filter.active"
 
 
-def _render_full_tiled(img: np.ndarray, s: dict, frac: float) -> np.ndarray:
-    """Run the full simulation in fixed-size overlapping tiles with one shared Simulator.
+def tile_setup(img: np.ndarray, s: dict, frac: float) -> tuple[np.ndarray, np.ndarray | None, dict]:
+    """Everything the tiles share: (padded input, enlarger-glow correction or None, plan).
 
     Every tile has the same size, and the film format is rescaled so each tile keeps the
     physical pixel size of the whole frame, so grain, halation and coupler diffusion match an
@@ -1051,6 +1059,8 @@ def _render_full_tiled(img: np.ndarray, s: dict, frac: float) -> np.ndarray:
     Diffusion filters glow across a large part of the frame, more than a tile overlap can cover:
     * the lens filter is applied to the whole frame first (spektrafilm's own PSF, in pixel units),
     * the enlarger filter's effect is measured on a whole-frame low-res render and added back.
+
+    The plan is plain data, so tiles can be simulated in separate processes (``render_tile``).
     """
     from spektrafilm import Simulator
     H, W = img.shape[:2]
@@ -1072,23 +1082,53 @@ def _render_full_tiled(img: np.ndarray, s: dict, frac: float) -> np.ndarray:
         off = Simulator(make_params(s, crop_long_frac=frac, drop=lo_drop + (ENL_DIFF,))).process(lo.astype(np.float64))
         enl_delta = (np.asarray(on, np.float32) - np.asarray(off, np.float32))
         drop.append(ENL_DIFF)
-    sim = Simulator(make_params(s, film_format_mm=pixel_um * T / 1000.0, drop=tuple(drop)))
     ny, nx = -(-H // TILE_CORE), -(-W // TILE_CORE)
     padded = np.pad(img, ((TILE_PAD, ny * TILE_CORE - H + TILE_PAD), (TILE_PAD, nx * TILE_CORE - W + TILE_PAD), (0, 0)),
                     mode="reflect")
-    out = np.empty((H, W, 3), np.float32)
-    for ty in range(ny):
-        for tx in range(nx):
-            y0, x0 = ty * TILE_CORE, tx * TILE_CORE
-            tile = padded[y0:y0 + T, x0:x0 + T].astype(np.float64)
-            res = np.asarray(sim.process(tile), dtype=np.float32)
-            core = res[TILE_PAD:TILE_PAD + TILE_CORE, TILE_PAD:TILE_PAD + TILE_CORE]
-            h, w = min(TILE_CORE, H - y0), min(TILE_CORE, W - x0)
-            out[y0:y0 + h, x0:x0 + w] = core[:h, :w]
+    plan = {"H": H, "W": W, "ny": ny, "nx": nx, "film_format_mm": pixel_um * T / 1000.0, "drop": drop}
+    return padded, enl_delta, plan
+
+
+_tile_sim: tuple[str, object] | None = None
+
+
+def _tile_simulator(s: dict, plan: dict):
+    """One Simulator per process, reused while the settings stay the same."""
+    global _tile_sim
+    from spektrafilm import Simulator
+    key = json.dumps([s, plan["film_format_mm"], plan["drop"]], sort_keys=True, default=str)
+    if _tile_sim is None or _tile_sim[0] != key:
+        _tile_sim = (key, Simulator(make_params(s, film_format_mm=plan["film_format_mm"], drop=tuple(plan["drop"]))))
+    return _tile_sim[1]
+
+
+def render_tile(padded: np.ndarray, out: np.ndarray, s: dict, plan: dict, ty: int, tx: int) -> None:
+    """Simulate one tile of ``padded`` and write its core into ``out`` (H x W x 3, may be a memmap)."""
+    T = TILE_CORE + 2 * TILE_PAD
+    y0, x0 = ty * TILE_CORE, tx * TILE_CORE
+    tile = np.asarray(padded[y0:y0 + T, x0:x0 + T], dtype=np.float64)
+    res = np.asarray(_tile_simulator(s, plan).process(tile), dtype=np.float32)
+    core = res[TILE_PAD:TILE_PAD + TILE_CORE, TILE_PAD:TILE_PAD + TILE_CORE]
+    h, w = min(TILE_CORE, plan["H"] - y0), min(TILE_CORE, plan["W"] - x0)
+    out[y0:y0 + h, x0:x0 + w] = core[:h, :w]
+
+
+def tile_assemble(out: np.ndarray, enl_delta: np.ndarray | None) -> np.ndarray:
     if enl_delta is not None:
         from skimage.transform import resize
-        out += resize(enl_delta, (H, W), order=1, preserve_range=True, anti_aliasing=False).astype(np.float32)
+        H, W = out.shape[:2]
+        out = out + resize(enl_delta, (H, W), order=1, preserve_range=True, anti_aliasing=False).astype(np.float32)
     return np.clip(out, 0.0, 1.0)
+
+
+def _render_full_tiled(img: np.ndarray, s: dict, frac: float) -> np.ndarray:
+    """Run the full simulation tile by tile in this process (exports spread the tiles over many processes)."""
+    padded, enl_delta, plan = tile_setup(img, s, frac)
+    out = np.empty((plan["H"], plan["W"], 3), np.float32)
+    for ty in range(plan["ny"]):
+        for tx in range(plan["nx"]):
+            render_tile(padded, out, s, plan, ty, tx)
+    return tile_assemble(out, enl_delta)
 
 
 def render_fast(lin: np.ndarray, s: dict, auto_ev: float, long_edge: int | None = None,
