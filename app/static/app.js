@@ -37,7 +37,7 @@ const S = {
 
 // ------------------------------------------------------------------ control schema
 const LABEL_GROUPS = { stock: 'Film & print stock', exposure: 'Exposure', wb: 'White balance', enlarger: 'Negative & enlarger',
-  tone: 'Tone & color', wheels: 'Color wheels', effects: 'Grain & optics', advanced: 'Diffusion filters & advanced', remove: 'AI removals', geometry: 'Crop & rotate' };
+  tone: 'Tone & color', wheels: 'Color wheels', effects: 'Grain & optics', denoise: 'Noise reduction', advanced: 'Diffusion filters & advanced', remove: 'AI removals', geometry: 'Crop & rotate' };
 
 const SECTIONS = [
   { title: 'Film stock', rows: [
@@ -71,6 +71,13 @@ const SECTIONS = [
     { k: 'halation', label: 'Halation', min: 0, max: 5, step: 0.05, fmt: 2 },
     { k: 'scatter', label: 'Scatter', min: 0, max: 5, step: 0.05, fmt: 2, tip: 'Light scattering inside the emulsion (softness).' },
     { k: 'sharpen', label: 'Scan sharpen', min: 0, max: 2, step: 0.05, fmt: 2 },
+  ] },
+  { title: 'Noise reduction', extra: 'noise', rows: [
+    { k: 'nr_ai', type: 'check', label: 'AI denoise' },
+    { k: 'nr_ai_amount', label: 'AI amount', min: 0, max: 100, step: 1, fmt: 0, tip: 'How much of the brightness noise AI denoise removes. Color noise is always removed. Lower values keep a little natural texture.' },
+    { k: 'nr_luma', label: 'Luminance', min: 0, max: 100, step: 1, fmt: 0, tip: 'Manual noise reduction: smooths grainy brightness noise. Works with or without AI denoise.' },
+    { k: 'nr_detail', label: 'Detail', min: 0, max: 100, step: 1, fmt: 0, tip: 'How much fine texture Luminance leaves alone. Higher keeps more detail and more noise.' },
+    { k: 'nr_color', label: 'Color', min: 0, max: 100, step: 1, fmt: 0, tip: 'Manual noise reduction: removes colored speckles.' },
   ] },
   { title: 'AI Remove', custom: 'heal' },
   { title: 'Crop & rotate', custom: 'crop' },
@@ -315,48 +322,69 @@ function stableJSON(v) {
   return JSON.stringify(v);
 }
 function healSig(id) { return stableJSON((img(id).settings.heal) || []); }
-async function healHashFor(id, heal) {
-  if (!heal || !heal.length) return '';
-  const k = id + stableJSON(heal);
+const NR_KEYS = ['nr_ai', 'nr_ai_amount', 'nr_luma', 'nr_detail', 'nr_color'];
+function nrOf(s) { return s.nr_ai || s.nr_luma > 0 || s.nr_color > 0 ? Object.fromEntries(NR_KEYS.map((k) => [k, s[k]])) : null; }
+function nrSig(id) { const nr = nrOf(img(id).settings); return nr ? stableJSON(nr) : ''; }
+function upToDate(id) { const e = shown.get(id); return !!e && e.heal === healSig(id) && e.nr === nrSig(id); }
+// query string of the preview with these removals and noise reduction (built on the server on first use, then cached)
+async function variantQuery(id, heal, nr) {
+  if (!heal.length && !nr) return '';
+  const k = id + stableJSON([heal, nr]);
   if (healHashes.has(k)) return healHashes.get(k);
-  const r = await api.postJSON('/api/heal', { id, heal });   // runs the AI fill on the preview (cached)
-  healHashes.set(k, r.h); return r.h;
+  const r = await api.postJSON('/api/heal', { id, heal, nr });
+  const q = '?' + [r.h && `h=${r.h}`, r.n && `n=${r.n}`].filter(Boolean).join('&');
+  healHashes.set(k, q); return q;
 }
-async function loadPreview(id) {
+async function fetchPreview(id, heal, nr) {
+  for (let attempt = 0; ; attempt++) {
+    const q = await variantQuery(id, heal, nr);
+    const [a, b] = await Promise.all([fetch(`/api/preview/${id}${q}`), fetch(`/api/halo/${id}${q}`)]);
+    if (a.ok && b.ok) return [a, b];
+    healHashes.delete(id + stableJSON([heal, nr]));     // it was tidied away on the server: build it again
+    if (attempt) throw new Error('preview not available');
+  }
+}
+async function loadPreview(id, { plain = false } = {}) {
   const heal = deep(img(id).settings.heal || []); const sig = stableJSON(heal);
-  const lk = id + sig;
-  if (loading.has(lk)) return loading.get(lk);
+  const nr = plain ? null : nrOf(img(id).settings); const nsig = nr ? stableJSON(nr) : '';
+  const key = id + sig + '|' + nsig;
+  if (loading.has(key)) return loading.get(key);
   const p = (async () => {
-    const h = await healHashFor(id, heal);
-    const key = id + '|' + h;
     let e = texCache.get(key);
     if (e) { texCache.delete(key); texCache.set(key, e); }
     else {
-      const q = h ? `?h=${h}` : '';
-      const [a, b] = await Promise.all([fetch(`/api/preview/${id}${q}`), fetch(`/api/halo/${id}${q}`)]);
-      if (!a.ok || !b.ok) throw new Error('preview not available');
+      const [a, b] = await fetchPreview(id, heal, nr);
       const w = +a.headers.get('X-W'), hgt = +a.headers.get('X-H');
       const hw = +b.headers.get('X-W'), hh = +b.headers.get('X-H');
       const [ab, bb] = await Promise.all([a.arrayBuffer(), b.arrayBuffer()]);
-      e = { tex: R.makeImageTexture(new Uint16Array(ab), w, hgt, true), halo: R.makeImageTexture(new Uint16Array(bb), hw, hh, true), w, h: hgt, hw, hh, heal: sig };
+      e = { id, tex: R.makeImageTexture(new Uint16Array(ab), w, hgt, true), halo: R.makeImageTexture(new Uint16Array(bb), hw, hh, true), w, h: hgt, hw, hh, heal: sig, nr: nsig };
       texCache.set(key, e);
-      while (texCache.size > 9) {
-        const [k, v] = [...texCache.entries()].find(([k2, v2]) => !k2.startsWith(S.active + '|') && v2 !== e) || [];
-        if (!k) break;
-        for (const [sid, sv] of shown) if (sv === v) shown.delete(sid);
-        R.del(v.tex); R.del(v.halo); texCache.delete(k);
-      }
     }
     // show it if it's the current removals, or an earlier step of them that's further along than
     // what's on screen (so quick successive strokes appear one by one instead of all at the end)
-    if (img(id) && (healSig(id) === sig || prefixLen(id, sig) > prefixLen(id, (shown.get(id) || {}).heal))) {
+    if (img(id) && !upToDate(id) && (healSig(id) === sig || prefixLen(id, sig) > prefixLen(id, (shown.get(id) || {}).heal))) {
       shown.set(id, e);
       if (id === S.active) { requestRender(); drawHealOverlay(); }
     }
+    trimTextures(e);
     return e;
   })();
-  loading.set(lk, p);
-  try { return await p; } finally { loading.delete(lk); }
+  loading.set(key, p);
+  try { return await p; } finally { loading.delete(key); }
+}
+function trimTextures(keep) {
+  const drop = ([k, v]) => {
+    if (shown.get(v.id) === v) shown.delete(v.id);
+    R.del(v.tex); R.del(v.halo); texCache.delete(k);
+  };
+  // trying out noise reduction makes a new picture for every slider position: keep the last few
+  const tries = [...texCache].filter(([, v]) => v.id === keep.id && v.heal === keep.heal && v.nr && v !== keep && shown.get(v.id) !== v);
+  tries.slice(0, -3).forEach(drop);
+  while (texCache.size > 9) {
+    const old = [...texCache].find(([, v]) => v.id !== S.active && v !== keep);
+    if (!old) break;
+    drop(old);
+  }
 }
 // how many of the photo's current removals a displayed heal signature covers (-1 if it isn't a prefix)
 function prefixLen(id, sig) {
@@ -365,16 +393,26 @@ function prefixLen(id, sig) {
   for (let n = cur.length; n >= 0; n--) if (stableJSON(cur.slice(0, n)) === sig) return n;
   return -1;
 }
-S.healBusy = false;
+S.healBusy = false; S.nrBusy = false;
+const nrRunning = new Set();
 async function refreshHeal(id) {
-  if (id === S.active) { S.healBusy = true; updateBadge(); }
+  const want = id + healSig(id) + '|' + nrSig(id);
+  const onlyNoise = !texCache.has(want) && (shown.get(id) || {}).heal === healSig(id);
+  if (onlyNoise) {      // one at a time while a slider moves; the newest position follows
+    if (nrRunning.has(id)) return;
+    nrRunning.add(id);
+  }
+  if (id === S.active) { if (onlyNoise) S.nrBusy = true; else if (!texCache.has(want)) S.healBusy = true; updateBadge(); }
   try { await loadPreview(id); }
-  catch (e) { toast('AI remove failed: ' + e.message, 4000); }
+  catch (e) { toast((onlyNoise ? 'Noise reduction failed: ' : 'AI remove failed: ') + e.message, 4000); }
   finally {
+    if (onlyNoise) nrRunning.delete(id);
     if (id === S.active) {
-      S.healBusy = [...loading.keys()].some((k) => k.startsWith(id + '['));   // other strokes still running
+      S.nrBusy = nrRunning.has(id);
+      S.healBusy = !S.nrBusy && [...loading.keys()].some((k) => k.startsWith(id + '['));   // other strokes still running
       requestRender(); invalidateAccurate(); updateBadge(); drawHealOverlay();
     }
+    if (onlyNoise && img(id) && !upToDate(id) && want !== id + healSig(id) + '|' + nrSig(id)) refreshHeal(id);
   }
 }
 
@@ -505,7 +543,7 @@ function invalidateAccurate() {
 }
 async function requestAccurate() {
   const im = activeImg(); const e = im && shown.get(im.id);
-  if (!S.accurateOn || S.view !== 'develop' || !im || !e || e.heal !== healSig(im.id) || S.healMode || S.cropMode || S.hoverPreset || !S.zoom.fit || S.before) { updateBadge(); return; }
+  if (!S.accurateOn || S.view !== 'develop' || !im || !e || !upToDate(im.id) || S.healMode || S.cropMode || S.hoverPreset || !S.zoom.fit || S.before) { updateBadge(); return; }
   const s = deep(im.settings); const key = im.id + JSON.stringify(s);
   const g = frameGeom(s, e); const v = viewTransform(g);
   const longEdge = Math.round(Math.max(g.frame[0], g.frame[1]) * v.scale);
@@ -530,6 +568,7 @@ function setBadge(kind, text, transient) {
 }
 function updateBadge() {
   if (S.healBusy) return setBadge('busy', 'AI removing…', true);
+  if (S.nrBusy) return setBadge('busy', 'Reducing noise…', true);
   if (lutInflight) return setBadge('busy', 'Baking film LUT…', true);
   if (accAbort) return setBadge('busy', 'Rendering full simulation…', true);
   if (!$('#accurate').classList.contains('hidden')) return setBadge('full', '✓ Full simulation');
@@ -583,8 +622,7 @@ function patchIds(ids, patch, label, { mergeAdv = false } = {}) {
 }
 function afterSettingsChange(ids) {
   if (ids.includes(S.active)) {
-    const sh = shown.get(S.active);
-    if (sh && sh.heal !== healSig(S.active)) refreshHeal(S.active);
+    if (shown.has(S.active) && !upToDate(S.active)) refreshHeal(S.active);
     const s = displaySettings(); if (s) ensureLut(s);
     requestRender(); invalidateAccurate(); syncControls();
   }
@@ -705,6 +743,14 @@ function buildControls() {
       t.innerHTML = '<button id="t-autowb" title="Neutralize the light, per photo, for the selected photos (⇧⌘U)">Auto white balance</button>';
       body.appendChild(t); $('#t-autowb', t).onclick = () => autoWB();
     }
+    if (sec.extra === 'noise') {
+      const t = document.createElement('div'); t.className = 'tools noise-tools';
+      t.innerHTML = '<button id="t-noise" title="Compare before and after at full size (N)">Compare at 100%…</button>';
+      body.appendChild(t); $('#t-noise', t).onclick = () => noiseDialog();
+      const n = document.createElement('div'); n.className = 'sub-note';
+      n.textContent = 'AI denoise runs on your Mac, free. It cleans the photo before the film look, so film grain is still added. For a fully clean photo, turn off Film grain too.';
+      body.appendChild(n);
+    }
     root.appendChild(el);
   }
   buildAdvanced(root);
@@ -777,6 +823,85 @@ function syncWheels(s, others) {
     rng.value = Math.round(level * 100);
     if (document.activeElement !== num) num.value = Math.round(level * 100);
   }
+}
+// Noise reduction at full resolution: before and after side by side under a movable divider
+function noiseDialog() {
+  const im = activeImg(); if (!im || im.status !== 'ready' || $('#nz')) return;
+  const rows = SECTIONS.find((x) => x.extra === 'noise').rows;
+  const st = noiseDialog.last && noiseDialog.last.id === im.id ? noiseDialog.last : (noiseDialog.last = { id: im.id, u: 0.5, v: 0.5 });
+  let split = 0.5, busy = false, again = false, closed = false, view = null;
+  modal(`<h2>Noise reduction at 100%</h2>
+    <div class="nz-main"><div id="nz"><img id="nz-b" alt="" draggable="false"><img id="nz-a" alt="" draggable="false"><i id="nz-line"></i>
+        <span class="badge" id="nz-l">Before</span><span class="badge right">After</span><span class="badge center hidden" id="nz-busy"></span></div>
+      <div class="nz-side"><div id="nz-map" title="Click to look at another part"><img src="${thumbUrl(im)}" alt="" draggable="false"><i></i></div>
+        ${rows.map((r) => (r.type === 'check'
+    ? `<label class="check" data-k="${r.k}"><input type="checkbox"> <span>${r.label}</span></label>`
+    : `<div class="row" data-k="${r.k}"><label title="${r.tip}">${r.label}</label><input type="range" min="0" max="100"><input type="number" min="0" max="100"></div>`)).join('')}
+        <div class="sub-note">Drag the photo to move around, and the line to compare. Film grain is left out here so you can see the noise itself.</div></div></div>
+    <div class="actions"><div class="spacer"></div><button class="primary" data-a="ok">Done</button></div>`, (root, close) => {
+    root.classList.add('nz-modal');
+    const box = $('#nz', root), map = $('#nz-map', root);
+    const show = () => {
+      const pct = split * 100; $('#nz-b', root).style.clipPath = `inset(0 ${100 - pct}% 0 0)`; $('#nz-a', root).style.clipPath = `inset(0 0 0 ${pct}%)`;
+      $('#nz-line', root).style.left = pct + '%';
+    };
+    const sync = () => {
+      for (const el of $$('[data-k]', root)) {
+        const v = im.settings[el.dataset.k];
+        for (const i of $$('input', el)) if (i.type === 'checkbox') i.checked = !!v; else if (document.activeElement !== i || i.type === 'number') i.value = Math.round(v);
+      }
+    };
+    const load = async () => {
+      if (busy) { again = true; return; }
+      busy = true; again = false;
+      const slow = setTimeout(() => { const b = $('#nz-busy', root); b.textContent = view ? 'Reducing noise…' : 'Loading the full-size photo…'; b.classList.remove('hidden'); }, 250);
+      try {
+        const dpr = window.devicePixelRatio || 1; const w = box.clientWidth, h = box.clientHeight;
+        const r = await api.postJSON('/api/noise', { id: im.id, settings: im.settings, u: st.u, v: st.v, size: [Math.round(w * dpr), Math.round(h * dpr)] });
+        if (closed) return;
+        view = r; if (!again) { st.u = r.u; st.v = r.v; }
+        await Promise.all([['#nz-b', r.before], ['#nz-a', r.after]].map(([q, src]) => { const el = $(q, root); el.src = src; return el.decode().catch(() => {}); }));
+        $('#nz-b', root).style.transform = $('#nz-a', root).style.transform = '';
+        const c = toView([r.u, r.v]); const m = $('i', map); const rot = im.settings.rotate % 2;
+        Object.assign(m.style, { left: `${(c[0] - (rot ? r.h : r.w) / 2) * 100}%`, top: `${(c[1] - (rot ? r.w : r.h) / 2) * 100}%`, width: `${(rot ? r.h : r.w) * 100}%`, height: `${(rot ? r.w : r.h) * 100}%` });
+      } catch (e) { if (!closed) toast('Could not load the photo at full size: ' + e.message, 5000); }
+      finally { clearTimeout(slow); busy = false; if (!closed) { $('#nz-busy', root).classList.add('hidden'); if (again) load(); } }
+    };
+    // the small photo shows the crop; positions are in the uncropped, unrotated photo
+    const toView = (uv) => { const p = invSrcUV(uv, im.settings.rotate % 4), c = im.settings.crop; return [(p[0] - c[0]) / c[2], (p[1] - c[1]) / c[3]]; };
+    const go = (uv) => { st.u = clamp(uv[0], 0, 1); st.v = clamp(uv[1], 0, 1); load(); };
+    map.onpointerdown = (e) => { const b = $('img', map).getBoundingClientRect(), c = im.settings.crop;
+      go(srcUV([c[0] + c[2] * (e.clientX - b.left) / b.width, c[1] + c[3] * (e.clientY - b.top) / b.height], im.settings.rotate % 4)); };
+    let drag = null;
+    box.onpointerdown = (e) => {
+      const b = box.getBoundingClientRect(); const x = (e.clientX - b.left) / b.width;
+      drag = { line: Math.abs(x - split) * b.width < 14, x: e.clientX, y: e.clientY }; box.setPointerCapture(e.pointerId); e.preventDefault();
+    };
+    box.onpointermove = (e) => {
+      if (!drag) return;
+      const b = box.getBoundingClientRect();
+      if (drag.line) { split = clamp((e.clientX - b.left) / b.width, 0, 1); show(); }
+      else for (const q of ['#nz-b', '#nz-a']) $(q, root).style.transform = `translate(${e.clientX - drag.x}px, ${e.clientY - drag.y}px)`;
+    };
+    box.onpointerup = (e) => {
+      const d = drag; drag = null; if (!d || d.line || !view) return;
+      const b = box.getBoundingClientRect(); const rot = im.settings.rotate % 4; const fw = rot % 2 ? view.h : view.w, fh = rot % 2 ? view.w : view.h;
+      const p = invSrcUV([st.u, st.v], rot); go(srcUV([p[0] - (e.clientX - d.x) / b.width * fw, p[1] - (e.clientY - d.y) / b.height * fh], rot));
+    };
+    for (const el of $$('[data-k]', root)) {
+      const k = el.dataset.k; const inputs = $$('input', el);
+      const set = (v, commit) => { setParam(k, v, { commit }); sync(); load(); };
+      if (inputs[0].type === 'checkbox') inputs[0].onchange = () => set(inputs[0].checked, true);
+      else {
+        inputs[0].oninput = () => set(+inputs[0].value, false); inputs[0].onchange = () => commitTxn();
+        inputs[0].ondblclick = () => set(S.init.defaults[k], true);
+        inputs[1].onchange = () => set(clamp(+inputs[1].value || 0, 0, 100), true);
+      }
+    }
+    $('[data-a=ok]', root).onclick = close;
+    new MutationObserver((_, o) => { if (!root.isConnected) { closed = true; o.disconnect(); } }).observe($('#modal-root'), { childList: true });
+    sync(); show(); load();
+  });
 }
 function syncControls() {
   const im = activeImg();
@@ -1333,13 +1458,20 @@ async function showActive() {
     Object.assign(ph.style, { left: (r.width - w) / 2 + 'px', top: (r.height - h) / 2 + 'px', width: w + 'px', height: h + 'px' });
     setBadge('busy', 'Loading preview…', true);
     R.image = null; requestRender();
-    try { await loadPreview(im.id); } catch (e) { setBadge('', 'Preview failed: ' + e.message); return; }
+    try {
+      const full = loadPreview(im.id); full.catch(() => {});
+      // noise reduction can take a few seconds: show the photo without it meanwhile
+      if (!nrSig(im.id) || await Promise.race([full.then(() => true), new Promise((ok) => setTimeout(ok, 400))])) await full;
+      else await loadPreview(im.id, { plain: true });
+    } catch (e) { setBadge('', 'Preview failed: ' + e.message); return; }
     if (S.active !== im.id) return;
   }
   ph.classList.add('hidden');
-  if (shown.get(im.id).heal !== healSig(im.id)) refreshHeal(im.id);
+  S.nrBusy = nrRunning.has(im.id);
+  const done = upToDate(im.id) ? null : refreshHeal(im.id);
   requestRender(); invalidateAccurate();
-  prefetchNeighbors();
+  await done;
+  if (S.active === im.id) prefetchNeighbors();
 }
 function frameAspect(im) {
   const s = im.settings; const rot = s.rotate % 2; const w = rot ? im.h : im.w, h = rot ? im.w : im.h;
@@ -1348,7 +1480,7 @@ function frameAspect(im) {
 async function prefetchNeighbors() {
   const i = S.filtered.indexOf(S.active);
   for (const j of [i + 1, i - 1, i + 2]) {
-    const id = S.filtered[j]; if (!id || img(id).status !== 'ready' || (shown.has(id) && shown.get(id).heal === healSig(id))) continue;
+    const id = S.filtered[j]; if (!id || img(id).status !== 'ready' || upToDate(id)) continue;
     try { await loadPreview(id); } catch { /* ignore */ }
     if (S.active !== S.filtered[i]) return;
   }
@@ -1402,7 +1534,7 @@ async function setMeta(field, value) {
 
 // ------------------------------------------------------------------ copy / paste / sync / presets
 function groupKeys(groups) { return groups.flatMap((g) => S.init.groups[g]); }
-const DEFAULT_COPY_GROUPS = ['stock', 'exposure', 'wb', 'enlarger', 'tone', 'wheels', 'effects', 'advanced'];
+const DEFAULT_COPY_GROUPS = ['stock', 'exposure', 'wb', 'enlarger', 'tone', 'wheels', 'effects', 'denoise', 'advanced'];
 function copySettings(groups = DEFAULT_COPY_GROUPS) {
   const im = activeImg(); if (!im) return;
   const keys = groupKeys(groups);
@@ -1710,7 +1842,7 @@ function helpDialog() {
     ${k(m + '⇧U', 'Auto white balance (selected photos)')}
     ${k(m + 'Z  /  ' + m + '⇧Z', 'Undo / redo')}${k('\\', 'Before / after')}
     ${k('Z / Space', 'Zoom (⌘-scroll or pinch to zoom, drag to pan)')}${k('R', 'Crop tool (Enter apply, Esc cancel)')}
-    ${k(m + '[  /  ' + m + ']', 'Rotate left / right')}${k('Q', 'AI brush: Remove (local) or ✦ Generate (Gemini) · [ ] size · Esc done')}${k('A', 'Toggle full-simulation preview')}
+    ${k(m + '[  /  ' + m + ']', 'Rotate left / right')}${k('Q', 'AI brush: Remove (local) or ✦ Generate (Gemini) · [ ] size · Esc done')}${k('A', 'Toggle full-simulation preview')}${k('N', 'Compare noise reduction at 100%')}
     ${k(m + '⇧E', 'Export')}${k(m + 'O', 'Open folder')}</div>
     <h2 style="margin-top:14px">In Cull</h2><div class="keys">
     ${k('C', 'Open Cull, then compare similar shots side by side')}${k('G / E', 'Grid / one photo')}
@@ -1737,6 +1869,7 @@ const TOUR_STEPS = [
   { el: '#left .panel.grow', title: 'Presets', text: 'Hover over a preset to preview it on your photo, and click to apply it. The ＋ button saves your current look as a new preset.' },
   { el: '#right', title: 'Editing controls', text: 'Film stock, exposure, colour, grain and more. Every change is saved automatically. ⌘Z undoes, and the \\ key shows before and after. In Develop, press Q to paint away anything with AI Remove.' },
   { el: '#controls .wheels', title: 'New: Color wheels', text: 'Tint the shadows, midtones and highlights separately. Drag a wheel towards a color to add it, and use the slider under it to make that range brighter or darker. Double-click a wheel to reset it.' },
+  { el: '#controls .noise-tools', title: 'New: Noise reduction', text: 'Turn on AI denoise to clean up grainy high-ISO photos. It runs on your Mac, for free. Or use the manual sliders. “Compare at 100%” shows before and after at full size.' },
   { el: '#btn-export', title: 'Export', text: 'Save finished photos as JPEG, TIFF or PNG (⌘⇧E). Exports run in the background while you keep working.' },
   { el: '#btn-help', title: 'Forgot a shortcut?', text: 'Click ? or press the ? key for the full list of keyboard shortcuts. You can replay this tour from there too.' },
 ];
@@ -1901,7 +2034,7 @@ async function pollLoop() {
         if (!keepSettings && u.settings) {
           im.settings = u.settings;
           const sh = shown.get(u.id);
-          if (u.id === S.active && sh && sh.heal !== healSig(u.id)) refreshHeal(u.id);
+          if (u.id === S.active && sh && !upToDate(u.id)) refreshHeal(u.id);
         }
         updateCell(u.id);
         if (!wasReady && im.status === 'ready') { gridDirty = true; if (u.id === S.active && S.view === 'develop') showActive(); }
@@ -1953,6 +2086,7 @@ function setupKeys() {
       case '[': if (S.healMode) setBrush(S.brush / 1.15); break;
       case ']': if (S.healMode) setBrush(S.brush * 1.15); break;
       case 'z': case ' ': if (S.view === 'develop') { e.preventDefault(); toggleZoom(); } break;
+      case 'n': noiseDialog(); break;
       case 'a': S.accurateOn = !S.accurateOn; toast(S.accurateOn ? 'Full-simulation preview on' : 'Full-simulation preview off'); invalidateAccurate(); break;
       case '\\': if (S.view === 'develop') { S.before = !S.before; $('#before-label').classList.toggle('hidden', !S.before); requestRender(); invalidateAccurate(); } break;
       case '?': helpDialog(); break;

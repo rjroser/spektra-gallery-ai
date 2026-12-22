@@ -1,0 +1,11 @@
+Model used by AI denoise. It runs on this computer; photos are never sent anywhere.
+
+denoise.onnx
+  RawNIND UtNet2 denoiser, linear RGB version, by Benoit Brummer and Christophe De Vleeschouwer (UCLouvain).
+  GNU General Public License v3.0: the full text is in GPL-3.0.txt, next to this file.
+  "Learning Joint Denoising, Demosaicing, and Compression from the Raw Natural Image Noise Dataset" (2025),
+  https://arxiv.org/abs/2501.08924 and https://github.com/trougnouf/rawnind_jddc
+  Converted to ONNX by the darktable project (package rawdenoise-nind 1.0):
+  https://github.com/darktable-org/darktable-ai
+  Changed for this app: the layers were rescaled and the weights stored as float16. The script that does it is
+  build/denoise_model.py in https://github.com/rjroser/spektra-gallery-ai

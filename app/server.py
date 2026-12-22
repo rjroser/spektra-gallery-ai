@@ -8,6 +8,7 @@ import argparse
 import concurrent.futures as cf
 import contextlib
 import copy
+import glob
 import hashlib
 import io
 import json
@@ -32,6 +33,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import cull  # noqa: E402
+import denoise  # noqa: E402
 import engine  # noqa: E402
 import flux  # noqa: E402
 import gemini  # noqa: E402
@@ -400,6 +402,7 @@ class App:
         self.thumb_pending: set[str] = set()
         self.jobs: dict[str, dict] = {}
         self.heal_locks: dict[str, threading.Lock] = {}
+        self.nr_locks: dict[str, threading.Lock] = {}
         self.jobs_lock = threading.Lock()
         threading.Thread(target=self._thumb_loop, daemon=True).start()
         threading.Thread(target=self._save_loop, daemon=True).start()
@@ -417,6 +420,8 @@ class App:
             engine._lama_session()
         except Exception:  # noqa: BLE001  (model missing: reported when the tool is used)
             pass
+        with contextlib.suppress(Exception):
+            denoise.warmup()
 
     # -- change feed -------------------------------------------------------
     def bump(self, iid: str):
@@ -586,6 +591,11 @@ class App:
 
     def _import_ready(self, cat: Catalog, iid: str, meta: dict):
         im = cat.images[iid]
+        # variants made from an earlier version of this file
+        for end in ("_h" + "?" * 12 + "_*", "_n" + "?" * 12 + "_*", "_ai*", "_full.npy"):
+            for p in glob.glob(glob.escape(cat.prefix(iid)) + end):
+                with contextlib.suppress(OSError):
+                    os.remove(p)
         with cat.lock:
             im.update(meta)
             im["status"] = "ready"
@@ -737,6 +747,72 @@ class App:
                 np.save(vp + "_halo.npy", engine.halo_source(healed).astype(np.float16))
         return vp
 
+    # -- noise reduction: denoised variants of the cached previews ----------------
+    NR_KEEP = 6     # denoised previews kept per photo (about 20 MB each), for undo and before/after
+
+    def source_prefix(self, cat: Catalog, iid: str, settings: dict) -> str:
+        """Cache prefix of the image that goes into the film simulation: removals, then noise reduction."""
+        base = self.variant_prefix(cat, iid, settings.get("heal"))
+        k = denoise.key(settings)
+        if not k:
+            return base
+        vp = f"{base}_n{k}"
+        with self.nr_locks.setdefault(iid, threading.Lock()):
+            if os.path.exists(vp + "_halo.npy"):
+                os.utime(vp + "_halo.npy")
+                return vp
+            lin = np.load(base + "_preview.npy").astype(np.float32)
+            ai = self._ai_preview(cat, iid, base, lin) if denoise.params(settings)["nr_ai"] else None
+            out = denoise.apply(lin, settings, ai)
+            np.save(vp + "_preview.npy", out.astype(np.float16))
+            np.save(vp + "_halo.npy", engine.halo_source(out).astype(np.float16))
+            old = glob.glob(glob.escape(cat.prefix(iid)) + "*_n*_halo.npy")
+            for p in sorted(old, key=os.path.getmtime)[:-self.NR_KEEP]:
+                for end in ("_halo.npy", "_preview.npy"):
+                    with contextlib.suppress(OSError):
+                        os.remove(p[:-len("_halo.npy")] + end)
+        return vp
+
+    def _ai_preview(self, cat: Catalog, iid: str, base: str, lin: np.ndarray) -> np.ndarray:
+        """Full-strength AI denoise of a cached preview, kept so the amount can change without running it again."""
+        end = f"_ai{denoise.AI_VERSION}.npy"
+        with contextlib.suppress(OSError, ValueError):
+            return np.load(base + end).astype(np.float32)
+        # after a new removal, only the part that changed runs again
+        known = None
+        others = [p for p in glob.glob(glob.escape(cat.prefix(iid)) + "*" + end) if os.path.exists(p[:-len(end)] + "_preview.npy")]
+        if others:
+            p = max(others, key=os.path.getmtime)
+            known = (np.load(p[:-len(end)] + "_preview.npy").astype(np.float32), np.load(p).astype(np.float32))
+        ai = denoise.ai_denoise(lin, known)
+        np.save(base + end, ai.astype(np.float16))
+        for p in sorted(others, key=os.path.getmtime)[:-1]:
+            with contextlib.suppress(OSError):
+                os.remove(p)
+        return ai
+
+    def noise_view(self, body: dict) -> dict:
+        """Before and after noise reduction at full resolution, for the 100% window."""
+        import base64
+        cat = self._cat()
+        im = cat.images[body["id"]]
+        full = cat.prefix(im["id"]) + "_full.npy"
+        for p in glob.glob(os.path.join(glob.escape(cat.cache), "*_full.npy")):
+            if p != full:       # only the photo being looked at: these are large
+                with contextlib.suppress(OSError):
+                    os.remove(p)
+        size = [max(64, min(3000, int(v))) for v in body.get("size", (900, 600))]
+        args = (workers.noise_view, os.path.join(cat.folder, im["name"]), full, body.get("settings") or im["settings"],
+                im.get("auto_ev", 0.0), float(body.get("u", 0.5)), float(body.get("v", 0.5)), tuple(size))
+        try:
+            r = self.preview_pool.submit(*args).result(timeout=180)
+        except cf.process.BrokenProcessPool:
+            self.preview_pool = make_pool(2)
+            r = self.preview_pool.submit(*args).result(timeout=180)
+        for k in ("before", "after"):
+            r[k] = "data:image/jpeg;base64," + base64.b64encode(r[k]).decode()
+        return r
+
     # -- generative fill (Gemini) ----------------------------------------------
     def gen_status(self) -> dict:
         d = self.prefs.data
@@ -834,6 +910,7 @@ class App:
         iid = body["id"]
         im = cat.images[iid]
         long_edge = int(min(max(int(body.get("long_edge", 1400)), 256), engine.PREVIEW_LONG))
+        src = self.source_prefix(cat, iid, body.get("settings") or im["settings"])   # may take a few seconds
         with self.accurate_lock:
             prev = self.accurate_tokens.get(iid)
             token = (prev[0] + 1) if prev else 1
@@ -843,9 +920,7 @@ class App:
             for other, (_, f) in list(self.accurate_tokens.items()):
                 if other != iid:
                     f.cancel()
-            heal_src = (body.get("settings") or im["settings"]).get("heal")
-            args = (workers.accurate_preview, self.variant_prefix(cat, iid, heal_src) + "_preview.npy",
-                    body.get("settings") or im["settings"], im.get("auto_ev", 0.0), long_edge)
+            args = (workers.accurate_preview, src + "_preview.npy", body.get("settings") or im["settings"], im.get("auto_ev", 0.0), long_edge)
             try:
                 fut = self.preview_pool.submit(*args)
             except cf.process.BrokenProcessPool:  # a worker crashed (e.g. out of memory): start fresh
@@ -1217,8 +1292,11 @@ class Handler(BaseHTTPRequestHandler):
             kind = "preview" if path.startswith("/api/preview/") else "halo"
             iid = path.rsplit("/", 1)[-1]
             cat = app._cat()
-            h = qs.get("h", [""])[0]
-            pre = cat.prefix(iid) + (f"_h{h}" if h and all(c in "0123456789abcdef" for c in h) else "")
+            pre = cat.prefix(iid)
+            for k in "hn":      # variants: removals, then noise reduction
+                v = qs.get(k, [""])[0]
+                if v and all(c in "0123456789abcdef" for c in v):
+                    pre += f"_{k}{v}"
             if not os.path.exists(pre + f"_{kind}.npy"):
                 return self._json({"error": "removal not built yet"}, 409)
             arr = np.load(pre + f"_{kind}.npy")
@@ -1330,8 +1408,11 @@ class Handler(BaseHTTPRequestHandler):
             cat = app._cat()
             t = time.time()
             heal = engine._clean_heal(body.get("heal"))
-            app.variant_prefix(cat, body["id"], heal)
-            return self._json({"h": engine.heal_hash(heal) if heal else "", "ms": int((time.time() - t) * 1000)})
+            nr = denoise.params(body.get("nr"))
+            app.source_prefix(cat, body["id"], {**nr, "heal": heal})
+            return self._json({"h": engine.heal_hash(heal) if heal else "", "n": denoise.key(nr), "ms": int((time.time() - t) * 1000)})
+        if path == "/api/noise":
+            return self._json(app.noise_view(body))
         if path == "/api/lut":
             s = engine.normalize_settings(body.get("settings"))
             t = time.time()

@@ -24,6 +24,12 @@ models are small, use the onnxruntime already in the .app, and ship inside norma
 (`publish.py` leaves out folders named `models`). A folder's catalog may have an `include` list: only those photos are
 shown. Photos already prepared, edited or marked must never be dropped from it.
 
+## Noise reduction
+`app/denoise.py` runs on the linear photo, after AI Remove and before the film simulation. The AI model is in
+`app/denoise_models/` (15 MB, GPLv3, ships inside normal updates; made by `build/denoise_model.py`). On a Mac it runs
+on the graphics chip through onnxruntime's CoreML, checks itself against the processor, and falls back to it. Raise
+`AI_VERSION` if its result changes, and `COREML_CACHE_KEY` (in the script) if the model does. Thumbnails skip it.
+
 ## First-launch tour
 `TOUR_VERSION` in `app/static/app.js` controls the welcome tour. The owner wants it to pop up again after
 updates with major changes: for such an update, update `TOUR_STEPS` and raise `TOUR_VERSION` by one.

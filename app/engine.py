@@ -26,6 +26,8 @@ from functools import lru_cache
 import numpy as np
 from numba import njit, prange
 
+import denoise
+
 # --------------------------------------------------------------------------
 # constants shared with the browser renderer (static/app.js) - keep in sync
 LUT_N = 41
@@ -84,6 +86,12 @@ DEFAULTS = {
     "halation": 1.0,
     "scatter": 1.0,
     "sharpen": 0.7,
+    # noise reduction, before the film simulation (see denoise.py)
+    "nr_ai": False,
+    "nr_ai_amount": 80.0,
+    "nr_luma": 0.0,
+    "nr_detail": 50.0,
+    "nr_color": 0.0,
     # geometry
     "rotate": 0,
     "crop": [0.0, 0.0, 1.0, 1.0],
@@ -106,6 +114,7 @@ GROUPS = {
     "tone": ["contrast", "couplers", "saturation"],
     "wheels": ["wheel_shadows", "wheel_midtones", "wheel_highlights"],
     "effects": ["grain", "grain_size", "format", "halation", "scatter", "sharpen"],
+    "denoise": ["nr_ai", "nr_ai_amount", "nr_luma", "nr_detail", "nr_color"],
     "advanced": ["adv"],
     "remove": ["heal"],
     "geometry": ["rotate", "crop"],
@@ -126,6 +135,7 @@ def normalize_settings(s: dict | None) -> dict:
     out["heal"] = _clean_heal(out.get("heal"))
     for k in GROUPS["wheels"]:
         out[k] = _clean_wheel(out[k])
+    out.update(denoise.params(out))
     return out
 
 

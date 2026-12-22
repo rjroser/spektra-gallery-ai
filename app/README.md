@@ -131,3 +131,12 @@ originals, the license, and a changelog of how they're adapted (`bwstocks.py`).
 RAW (via LibRaw, camera white balance; Nikon High Efficiency NEFs such as the Z6III, Zf, Z8 and Z9 fall back to
 macOS's own RAW decoder, so keep macOS up to date for new cameras such as the Nikon ZR; Adobe DNG Converter is used if it's installed and macOS can't read a file), float TIFF/EXR (treated as linear ProPhoto, the spektrafilm convention),
 8/16-bit JPEG/PNG/TIFF (treated as sRGB), and HEIC/HEIF (iPhone, Fujifilm .hif) with their embedded colour space (Display P3, sRGB, Rec.2020) and 10-bit precision.
+
+## Noise reduction
+Cleans up grainy high-ISO photos before the film simulation, so the film's own grain is still added on top. For a fully
+clean photo, turn off **Film grain** as well.
+* **AI denoise** runs on your Mac, for free. **AI amount** sets how much of the brightness noise goes; color noise
+  always does. Photos can take a moment the first time, and exports a little longer.
+* **Luminance, Detail and Color** are manual sliders. They work with or without AI denoise.
+* **Compare at 100%…** (`N`) shows before and after at full size, with a line to drag between them.
+* The model is RawNIND UtNet2 (GPLv3). Its license is in `denoise_models/`.
