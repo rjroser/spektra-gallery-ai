@@ -1,13 +1,15 @@
-# Spektra Gallery AI
+# Foxden
 
-A separate copy of Spektra Gallery with an **AI Remove** tool. It has its own app, catalogs and caches,
-so it never touches the original. On first launch it imports your presets and recent folders.
+**A photo editor by Fox Grove Films.**
+
+Formerly **Spektra Gallery AI**. The folders that hold your edits, presets and logs still use the old name, so nothing
+has to be moved. On first launch it imports presets and recent folders from the original Spektra Gallery, if you had it.
 
 A fast gallery and batch editor built on [spektrafilm](https://github.com/andreavolpato/spektrafilm)'s spectral film model.
 spektrafilm (GPLv3) is © Andrea Volpato, and the film modelling here is powered by `spektrafilm`.
 
 ## Launch
-Open **Spektra Gallery AI.app**. Python, the film engine and the AI model are all inside it, so there is nothing to
+Open **Foxden.app**. Python, the film engine and the AI model are all inside it, so there is nothing to
 install. It reopens the last folder you worked on. Logs go to `~/Library/Logs/SpektraGalleryAI.log`.
 Needs an Apple silicon Mac with macOS 14 or later.
 

@@ -1,4 +1,4 @@
-"""Spektra Gallery - fast gallery / batch editor on top of spektrafilm.
+"""Foxden (formerly Spektra Gallery AI) - fast gallery / batch editor on top of spektrafilm.
 
 Run:  python server.py [--port 8765] [--no-browser] [folder]
 """
@@ -40,6 +40,9 @@ import gemini  # noqa: E402
 import updater  # noqa: E402
 import workers  # noqa: E402
 
+APP_NAME = "Foxden"
+# The app was called Spektra Gallery AI until 1.9. Its folders keep that name on purpose: they hold everyone's
+# edits, ratings and presets, and the updater inside every installed .app looks there.
 APP_DIR = os.path.expanduser("~/Library/Application Support/SpektraGalleryAI")
 ORIG_APP_DIR = os.path.expanduser("~/Library/Application Support/SpektraGallery")
 CACHE_ROOT = os.path.expanduser("~/Library/Caches/SpektraGalleryAI")
@@ -48,6 +51,12 @@ os.makedirs(os.path.join(APP_DIR, "catalogs"), exist_ok=True)
 os.makedirs(CACHE_ROOT, exist_ok=True)
 GEN_DIR = os.path.join(APP_DIR, "generated")   # chosen and candidate Gemini fills (kept: edits reference them)
 os.makedirs(GEN_DIR, exist_ok=True)
+
+
+def exports_folder(folder: str) -> str:
+    """Where exports go unless you choose a place. Folders exported under the app's old name keep using theirs."""
+    old = os.path.join(folder, "Spektra Exports")
+    return old if os.path.isdir(old) else os.path.join(folder, f"{APP_NAME} Exports")
 
 
 def _sha(s: str, n: int = 16) -> str:
@@ -954,7 +963,7 @@ class App:
             raise ValueError("Nothing to export")
         fmt = body.get("format", "jpg")
         ext = {"jpg": ".jpg", "tif16": ".tif", "tif8": ".tif", "png": ".png"}[fmt]
-        out_dir = os.path.expanduser(body.get("out_dir") or os.path.join(cat.folder, "Spektra Exports"))
+        out_dir = os.path.expanduser(body.get("out_dir") or exports_folder(cat.folder))
         opts = {"mode": body.get("mode", "full"), "format": fmt, "quality": int(body.get("quality", 92)),
                 "long_edge": int(body["long_edge"]) if body.get("long_edge") else None}
         suffix = body.get("suffix", "")
@@ -1314,7 +1323,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, b"not found", "text/plain")
 
     def _catalog_payload(self, cat: Catalog):
-        return {"folder": cat.folder, "images": [cat.public(i) for i in cat.order], "chosen": cat.include is not None}
+        return {"folder": cat.folder, "exports": exports_folder(cat.folder), "images": [cat.public(i) for i in cat.order], "chosen": cat.include is not None}
 
     def _post(self):
         app = APPSTATE
@@ -1528,12 +1537,12 @@ def _patch_cocoa_keys():
 
 
 def _set_app_identity():
-    """Show "Spektra Gallery" (not "Python") in the menu bar and Dock."""
+    """Show the app's name (not "Python") in the menu bar and Dock."""
     try:
         from Foundation import NSBundle
         info = NSBundle.mainBundle().localizedInfoDictionary() or NSBundle.mainBundle().infoDictionary()
-        info["CFBundleName"] = "Spektra Gallery AI"
-        info["CFBundleDisplayName"] = "Spektra Gallery AI"
+        info["CFBundleName"] = APP_NAME
+        info["CFBundleDisplayName"] = APP_NAME
     except Exception:
         pass
 
@@ -1557,7 +1566,7 @@ def run_window(url: str, app: "App | None", on_ready=None):
     import webview
     _set_app_identity()
     _patch_cocoa_keys()
-    win = webview.create_window("Spektra Gallery AI", url, width=1480, height=940, min_size=(1000, 640),
+    win = webview.create_window(APP_NAME, url, width=1480, height=940, min_size=(1000, 640),
                                 background_color="#161718", text_select=True)
     WINDOW = win
     state = {"warned": 0.0}
@@ -1620,11 +1629,11 @@ def main():
         with socket.socket() as sock:
             if sock.connect_ex(("127.0.0.1", port)) != 0:
                 break  # free
-        try:  # something is listening: is it already Spektra Gallery?
+        try:  # something is listening: is it already this app?
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/init", timeout=3) as r:
                 if r.headers.get("Server", "").startswith("SpektraGalleryAI"):
                     url = f"http://127.0.0.1:{port}/"
-                    print(f"Spektra Gallery AI is already running at {url} - opening it.", flush=True)
+                    print(f"{APP_NAME} is already running at {url} - opening it.", flush=True)
                     if args.folder:
                         urllib.request.urlopen(urllib.request.Request(
                             url + "api/open", data=json.dumps({"path": args.folder}).encode(),
@@ -1637,7 +1646,7 @@ def main():
         except Exception:
             pass
     else:
-        sys.exit("No free port found for Spektra Gallery.")
+        sys.exit("No free port found for Foxden.")
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     srv.daemon_threads = True
     print("Loading film engine…", flush=True)
@@ -1653,7 +1662,7 @@ def main():
         except Exception:
             traceback.print_exc()
     url = f"http://127.0.0.1:{port}/"
-    print(f"Spektra Gallery AI running at {url}  (Ctrl+C to quit)", flush=True)
+    print(f"{APP_NAME} running at {url}  (Ctrl+C to quit)", flush=True)
     if args.window:
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:

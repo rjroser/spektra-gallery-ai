@@ -1,4 +1,4 @@
-/* Spektra Gallery AI launcher: starts the bundled Python inside this same process. */
+/* Foxden launcher: starts the bundled Python inside this same process. */
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <stdio.h>

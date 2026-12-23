@@ -447,7 +447,7 @@ async function cullImportDialog() {
   const isCard = src.cards.some((c) => C.root === c.path || C.root.startsWith(c.path + '/'));
   const t = all.length ? Math.min(...sets[start][1].map((i) => i.t)) : Date.now() / 1000, d = new Date((isFinite(t) ? t : Date.now() / 1000) * 1000);
   const name = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  const parent = src.last.parent || `${src.home}/Pictures/Spektra`;
+  const parent = src.last.parent || `${src.home}/Pictures/Foxden`;
   const jpegs = all.some((i) => i.jpg);
   modal(`<h2>Import</h2>
     <div class="mrow"><span>Photos</span><select id="i-set">${Object.entries(sets).map(([k, [l, v]]) => `<option value="${k}" ${v.length ? '' : 'disabled'} ${k === start ? 'selected' : ''}>${l} (${v.length})</option>`).join('')}</select></div>

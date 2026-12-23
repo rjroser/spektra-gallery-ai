@@ -1,6 +1,6 @@
 set -e
 cd /home/claude/w
-A="out/Spektra Gallery AI.app"; C="$A/Contents"; R="$C/Resources"
+A="out/Foxden.app"; C="$A/Contents"; R="$C/Resources"
 rm -rf out; mkdir -p "$C/MacOS" "$R/python/lib" 
 PY=$(find "/mnt/user-data/uploads" -path '*/bin/python3.13' -type f | head -1); cp "$PY" "$C/MacOS/python3.13"; chmod 755 "$C/MacOS/python3.13"
 # stdlib
@@ -29,7 +29,7 @@ find "$L" -name '_sysconfigdata*.pyc' -delete; (cd out && python3 -m compileall 
 find "$L/site-packages" \( -name '*.dSYM' -o -name '*.data' \) -type d -prune -exec rm -rf {} +
 # launcher
 python3 -m venv zv 2>/dev/null; zv/bin/pip -q install ziglang
-zv/bin/python -m ziglang cc -target aarch64-macos.14.0 -O2 -s launcher.c -o "$C/MacOS/Spektra Gallery AI"
+zv/bin/python -m ziglang cc -target aarch64-macos.14.0 -O2 -s launcher.c -o "$C/MacOS/Foxden"
 file "$C/MacOS/"*; du -sh "$A"; du -sh "$L/site-packages"/* | sort -rh | head -12
 
 cs/bin/rcodesign sign "$A" > sign.log 2>&1
