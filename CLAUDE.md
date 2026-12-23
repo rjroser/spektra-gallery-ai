@@ -30,6 +30,12 @@ models are small, use the onnxruntime already in the .app, and ship inside norma
 (`publish.py` leaves out folders named `models`). A folder's catalog may have an `include` list: only those photos are
 shown. Photos already prepared, edited or marked must never be dropped from it.
 
+## Saving edits
+The page saves one batch at a time (`flushSaves`) and names the folder it belongs to, because an import opens another
+folder by itself. Call `leaveFolder()` before loading a different one. A catalog's `missing` holds the edits of photos
+whose file is gone; they return with the file, so never clear it. Exports into a folder of photos never replace a file.
+The server answers only the app's own page (`_from_app`).
+
 ## Noise reduction
 `app/denoise.py` runs on the linear photo, after AI Remove and before the film simulation. The AI model is in
 `app/denoise_models/` (15 MB, GPLv3, ships inside normal updates; made by `build/denoise_model.py`). On a Mac it runs

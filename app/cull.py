@@ -724,6 +724,7 @@ class ImportJob:
                 self.errors.append(f"{it['name']}: {e.strerror or e}")
                 if not os.path.isdir(self.s.root) or not os.path.isdir(self.dest):
                     self.error = "The card or drive was disconnected."
+                    self.done += 1
                     break
             self.done += 1
         try:

@@ -91,6 +91,11 @@ function img(id) { return S.byId.get(id); }
 function activeImg() { return S.active ? img(S.active) : null; }
 function readyIds(ids) { return ids.filter((id) => img(id) && img(id).status === 'ready'); }
 function selectedIds() { return S.filtered.filter((id) => S.sel.has(id)); }
+// the selection, or else the current photo, unless a filter hides it from the Library
+function batchIds() {
+  const ids = selectedIds();
+  return ids.length ? ids : S.active && (S.view === 'develop' || S.filtered.includes(S.active)) ? [S.active] : [];
+}
 function toast(msg, ms = 1800) {
   const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden');
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add('hidden'), ms);
@@ -580,7 +585,7 @@ function updateBadge() {
 // ------------------------------------------------------------------ editing
 function targetIds() {
   const sel = readyIds(selectedIds());
-  if (S.view === 'library') return sel.length ? sel : (S.active ? [S.active] : []);
+  if (S.view === 'library') return sel.length ? sel : batchIds();
   const multi = S.autoSync && sel.length > 1 && sel.includes(S.active);
   return multi ? sel : (S.active ? [S.active] : []);
 }
@@ -642,14 +647,24 @@ function redo() {
 
 let saveTimer = null;
 function markDirty(id) { S.pendingSave.add(id); clearTimeout(saveTimer); saveTimer = setTimeout(flushSaves, 140); }
+let saving = null;
+// one save at a time, so an older one can never land after a newer one
 async function flushSaves() {
-  if (!S.pendingSave.size) return;
-  const ids = [...S.pendingSave]; S.pendingSave.clear();
-  const map = Object.fromEntries(ids.map((id) => [id, img(id).settings]));
+  clearTimeout(saveTimer);
+  while (saving) await saving;
+  const ids = [...S.pendingSave].filter((id) => img(id)); S.pendingSave.clear();
+  if (!ids.length) return true;
+  const folder = S.folder, map = Object.fromEntries(ids.map((id) => [id, deep(img(id).settings)]));
   ids.forEach((id) => S.inflightSaves.set(id, (S.inflightSaves.get(id) || 0) + 1));
-  try { await api.postJSON('/api/settings', { settings_by_id: map }); }
-  catch (e) { toast('Save failed: ' + e.message); }
-  finally { ids.forEach((id) => S.inflightSaves.set(id, S.inflightSaves.get(id) - 1)); }
+  let ok = true;
+  saving = api.postJSON('/api/settings', { folder, settings_by_id: map }).catch((e) => {
+    ok = false; toast('Save failed, trying again: ' + e.message);
+    if (S.folder === folder) ids.forEach((id) => S.pendingSave.add(id));
+    clearTimeout(saveTimer); saveTimer = setTimeout(flushSaves, 2000);
+  });
+  await saving; saving = null;
+  ids.forEach((id) => S.inflightSaves.set(id, S.inflightSaves.get(id) - 1));
+  return ok;
 }
 
 // ------------------------------------------------------------------ controls panel
@@ -734,7 +749,12 @@ function buildControls() {
         rng.addEventListener('input', () => { num.value = fmtVal(r, rng.value); setParam(r.k, +rng.value, { commit: false }); });
         rng.addEventListener('change', () => commitTxn());
         rng.addEventListener('dblclick', () => setParam(r.k, S.init.defaults[r.k]));
-        num.addEventListener('change', () => { const v = clamp(+num.value, r.min * 4, r.max * 4); setParam(r.k, v); });
+        num.addEventListener('change', () => {
+          if (num.value === '') return syncControls();      // emptied: back to what it was
+          // typing can go past the slider, except where that means nothing
+          const [lo, hi] = r.k === 'temp' || r.k.startsWith('nr_') ? [r.min, r.max] : [r.min < 0 ? r.min * 4 : r.min, r.max * 4];
+          num.value = fmtVal(r, clamp(+num.value, lo, hi)); setParam(r.k, +num.value);
+        });
         $('label', row).addEventListener('dblclick', () => setParam(r.k, S.init.defaults[r.k]));
       }
       body.appendChild(row);
@@ -1415,6 +1435,7 @@ function updateSelInfo() {
 }
 function onItemClick(e, id) {
   if (e.button !== 0) return;
+  if (id !== S.active) exitCrop(true);      // before the selection changes
   const meta = e.metaKey || e.ctrlKey;
   if (e.shiftKey && S.anchor && S.filtered.includes(S.anchor)) {
     const a = S.filtered.indexOf(S.anchor), b = S.filtered.indexOf(id);
@@ -1433,6 +1454,7 @@ function onItemClick(e, id) {
 }
 function setActive(id, { keepSel = false } = {}) {
   if (!id) return;
+  if (S.cropMode && S.active !== id) exitCrop(true);      // keep the crop, on the photo it was made for
   if (S.active && S.active !== id) S.prevActive = S.active;
   S.active = id;
   if (!keepSel) { S.sel.clear(); S.sel.add(id); S.anchor = id; }
@@ -1496,6 +1518,7 @@ function move(delta, extend) {
   if (!S.filtered.length) return;
   let i = S.filtered.indexOf(S.active); i = clamp(i < 0 ? 0 : i + delta, 0, S.filtered.length - 1);
   const id = S.filtered[i];
+  if (id !== S.active) exitCrop(true);
   if (extend) { S.sel.add(id); setActive(id, { keepSel: true }); }
   else if (S.view === 'develop' && S.autoSync && S.sel.size > 1 && S.sel.has(id)) setActive(id, { keepSel: true });
   else setActive(id);
@@ -1505,6 +1528,7 @@ function gridColumns() {
   const top = cells[0].offsetTop; let n = 0; for (const c of cells) { if (c.offsetTop !== top) break; n++; } return n;
 }
 function setView(v) {
+  if (v !== 'develop') exitCrop(true);      // first: in the Library an edit goes to every selected photo
   const from = S.view; S.view = v;
   document.body.classList.toggle('culling', v === 'cull');
   if (v === 'cull') enterCull(); else if (from === 'cull') leaveCull();
@@ -1515,7 +1539,6 @@ function setView(v) {
     if (!S.active && S.filtered.length) setActive(S.filtered[0]);
     showActive(); requestRender();
   } else {
-    if (S.cropMode) exitCrop(true);
     if (S.healMode) exitHeal();
     if (accAbort) accAbort.abort();
     const c = cellEls.get(S.active); if (c) c.scrollIntoView({ block: 'nearest' });
@@ -1525,11 +1548,11 @@ function setView(v) {
 
 // ------------------------------------------------------------------ ratings & flags
 async function setMeta(field, value) {
-  const ids = selectedIds().length ? selectedIds() : (S.active ? [S.active] : []);
+  const ids = batchIds();
   if (!ids.length) return;
   for (const id of ids) img(id)[field] = value;
   ids.forEach((id) => updateCell(id));
-  try { await api.postJSON('/api/meta', { ids, [field]: value }); } catch (e) { toast(e.message); }
+  try { await api.postJSON('/api/meta', { folder: S.folder, ids, [field]: value }); } catch (e) { toast(e.message); }
   if (field === 'rating') toast(value ? `${'★'.repeat(value)} · ${ids.length} photo${ids.length > 1 ? 's' : ''}` : 'Rating cleared');
   else toast(value > 0 ? 'Picked' : value < 0 ? 'Rejected' : 'Unflagged');
 }
@@ -1545,13 +1568,13 @@ function copySettings(groups = DEFAULT_COPY_GROUPS) {
 }
 function pasteSettings() {
   if (!S.clipboard) return toast('Nothing copied yet (⌘C)');
-  const ids = selectedIds().length ? selectedIds() : [S.active];
+  const ids = batchIds();
   patchIds(ids, S.clipboard, 'Pasted settings');
 }
 function pastePrevious() {
   const p = S.prevActive && img(S.prevActive); if (!p) return toast('No previous photo');
   const patch = Object.fromEntries(groupKeys(DEFAULT_COPY_GROUPS).map((k) => [k, p.settings[k]]));
-  patchIds(selectedIds().length ? selectedIds() : [S.active], patch, `Settings from ${p.name}`);
+  patchIds(batchIds(), patch, `Settings from ${p.name}`);
 }
 function groupChooser(title, okLabel, defaults, onOk) {
   const groups = Object.keys(S.init.groups);
@@ -1573,7 +1596,7 @@ function syncDialog() {
   });
 }
 function resetSelection() {
-  const ids = selectedIds().length ? selectedIds() : [S.active];
+  const ids = batchIds();
   const map = {}; for (const id of readyIds(ids)) map[id] = deep(S.init.defaults);
   applySettingsMap(map, `Reset ${Object.keys(map).length} photo(s)`);
 }
@@ -1622,10 +1645,11 @@ function buildPresets() {
     el.onmouseleave = () => { if (!S.hoverPreset) return; S.hoverPreset = null; ensureLut(displaySettings()); invalidateAccurate(); requestRender(); };
     el.onclick = (e) => {
       if (e.target.classList.contains('x')) {
+        S.hoverPreset = null; if (activeImg()) { ensureLut(displaySettings()); invalidateAccurate(); requestRender(); }
         S.init.presets.splice(p.userIndex, 1); api.postJSON('/api/presets', { presets: S.init.presets }); buildPresets(); return;
       }
       S.hoverPreset = null;
-      const ids = selectedIds().length ? selectedIds() : (S.active ? [S.active] : []);
+      const ids = batchIds();
       patchIds(ids, p.settings, p.name, { mergeAdv: true });
     };
     root.appendChild(el);
@@ -1802,6 +1826,7 @@ function modal(html, setup, onClose) {
 }
 function exportDialog() {
   if (!S.folder) return toast('Open a folder first');
+  exitCrop(true);
   const sel = readyIds(selectedIds()); const all = readyIds(S.filtered);
   const le = S.init.last_export || {};
   modal(`<h2>Export</h2>
@@ -1827,7 +1852,7 @@ function exportDialog() {
       if (w !== (S.init.export_cores || null)) { await api.postJSON('/api/export/workers', { n: w }); S.init.export_cores = w; }
       const body = { ids, mode: $('input[name=x-mode]:checked', root).value, format: $('#x-fmt', root).value, quality: +$('#x-q', root).value,
         long_edge: $('#x-size', root).value ? +$('#x-size', root).value : null, out_dir: $('#x-dir', root).value.trim() || null, suffix: $('#x-suf', root).value };
-      try { await api.postJSON('/api/export', body); S.init.last_export = body; close(); toast(`Exporting ${ids.length} photo${ids.length > 1 ? 's' : ''}…`); showJobs(true); }
+      try { await flushSaves(); await api.postJSON('/api/export', body); S.init.last_export = body; close(); toast(`Exporting ${ids.length} photo${ids.length > 1 ? 's' : ''}…`); showJobs(true); }
       catch (e) { toast(e.message); }
     };
   });
@@ -1936,16 +1961,41 @@ function startTour() {
 // ------------------------------------------------------------------ folders & jobs
 async function openFolder(path, { ask = true, everything = false } = {}) {
   if (!path) { const r = await api.postJSON('/api/pick-folder'); path = r.path; if (!path) return; }
+  opening++;
   try {
+    if (!await leaveFolder()) return;
     const r = await api.postJSON('/api/open', { path, ask, everything });
     if (r.ask) return cullAsk(path, r.ask);
     S.init.recent = r.recent; S.seq = 0; loadCatalog(r.catalog);
     if (S.view === 'cull') setView('library');
   } catch (e) { toast(e.message, 3000); }
+  finally { opening--; }
+}
+let opening = 0;
+// save what isn't saved yet; false (and stay here) if that doesn't work
+async function leaveFolder() {
+  exitCrop(true); commitTxn();
+  return await flushSaves();
+}
+// The app opened another folder by itself (an import finished while this one was on screen): show that one.
+let following = false;
+async function followFolder() {
+  if (following) return; following = true;
+  try {
+    await new Promise((ok) => setTimeout(ok, 700));     // whoever asked for it usually shows it
+    if (opening || (S.view === 'cull' && C.impWatch)) return;
+    const now = await api.get('/api/poll?since=-1');
+    if (now.folder === S.folder || !await leaveFolder()) return;
+    const r = await api.postJSON('/api/catalog');
+    if (opening || r.catalog.folder === S.folder) return;
+    S.init.recent = r.recent; S.seq = 0; C.impWatch = false; loadCatalog(r.catalog);
+    toast(`Import finished. Now showing “${S.folder.split('/').pop()}”.`, 5000);
+  } catch { /* tried again */ } finally { following = false; }
 }
 function loadCatalog(cat) {
+  flushSaves();     // an edit from the last moment still belongs to the previous folder
   for (const [, v] of texCache) { R.del(v.tex); R.del(v.halo); } texCache.clear(); shown.clear();
-  S.folder = cat ? cat.folder : null; S.exports = cat ? cat.exports : null; S.chosen = !!(cat && cat.chosen); S.images = []; S.byId.clear(); S.sel.clear(); S.active = null; S.history = []; S.redo = [];
+  S.folder = cat ? cat.folder : null; S.exports = cat ? cat.exports : null; S.chosen = !!(cat && cat.chosen); S.images = []; S.byId.clear(); S.sel.clear(); S.active = null; S.history = []; S.redo = []; S.txn = null; S.hoverPreset = null; S.genPending = null; S.genResult = null;
   if (cat) for (const im of cat.images) { S.byId.set(im.id, im); S.images.push(im.id); }
   $('#folder-name').textContent = S.folder ? S.folder.split('/').filter(Boolean).pop() : 'Open a folder…';
   $('#folder-name').title = S.folder || '';
@@ -1974,7 +2024,7 @@ function folderMenu() {
     else if (el.dataset.a === 'cull') setView('cull');
     else if (el.dataset.a === 'more') cullOpen(S.folder);
     else if (el.dataset.a === 'everything') openFolder(S.folder, { ask: false, everything: true });
-    else if (el.dataset.a === 'rescan') { const r2 = await api.postJSON('/api/rescan'); loadCatalog(r2.catalog); }
+    else if (el.dataset.a === 'rescan') { if (!await leaveFolder()) return; const r2 = await api.postJSON('/api/rescan'); loadCatalog(r2.catalog); }
     else if (el.dataset.a === 'reveal') api.postJSON('/api/reveal', { path: S.folder });
     else if (el.dataset.a === 'previews') previewsDialog();
     else openFolder(el.dataset.p);
@@ -2028,7 +2078,7 @@ async function pollLoop() {
   for (;;) {
     try {
       const r = await api.get(`/api/poll?since=${S.seq}`);
-      if (r.folder !== S.folder) { S.seq = r.seq; continue; }
+      if (r.folder !== S.folder) { S.seq = r.seq; if (S.folder) followFolder(); continue; }
       S.seq = r.seq;
       let gridDirty = false;
       for (const u of r.images) {
