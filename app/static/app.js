@@ -1223,11 +1223,13 @@ function setAdv(path, v, { commit = true } = {}) {
   const ids = targetIds(); if (!ids.length) return;
   beginTxn(ids);
   const m = /^(camera|enlarger)\.diffusion_filter\.(.+)$/.exec(path);
+  const chem = path.startsWith('print_render.density_curves_morph.') && 'print_render.density_curves_morph.active';
   for (const id of ids) {
     const s = img(id).settings; s.adv = { ...(s.adv || {}) };
     if (v === undefined) delete s.adv[path]; else s.adv[path] = deep(v);
-    // touching a filter's settings switches that filter on
+    // touching a filter's settings switches that filter on, and the same for print chemistry
     if (m && m[2] !== 'active' && v !== undefined) s.adv[`${m[1]}.diffusion_filter.active`] = true;
+    if (chem && path !== chem && v !== undefined) s.adv[chem] = true;
     markDirty(id);
   }
   if (commit) commitTxn();

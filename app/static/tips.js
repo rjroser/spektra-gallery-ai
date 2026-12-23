@@ -23,12 +23,12 @@ const TIP_ADV_SECTIONS = {
   grain: 'Fine control over how the film grain looks.',
   couplers: 'Chemicals inside color film that make its colors richer and its edges crisper. This is the fine tuning.',
   glare: 'The slight haze you see when light reflects off a paper print.',
-  chem: 'Meant to change how the print paper is developed. In this version, these controls do not change the photo yet.',
+  chem: 'Changes how the print paper is developed, which mostly sets the contrast of the print. It has no effect when “Scan the film directly” is on.',
   preflash: 'Tints the pre-flash light. Only matters when Pre-flash is above zero.',
   optics: 'Softness from the camera and enlarger lenses, and how the print keeps its brightness.',
   scanner: 'The last step: how the finished print is scanned. Sets the softness, the brightest white and the deepest black.',
   spectral: 'How the photo’s colors are turned into light for the film to “see”. Best left alone.',
-  gamut: 'Meant to tame colors that are too strong to show. In this version, these controls do not change the photo yet: the standard setting is always used.',
+  gamut: 'Tames colors that are too strong for film or a screen to show. The standard settings suit almost every photo.',
 };
 const TIPS = {
   film: 'The film your photo is “shot” on. It has the biggest effect on color, contrast and grain.',
@@ -154,14 +154,14 @@ const TIP_ADV = {
   'print_render.glare.percent': 'How much haze there is. Right makes the blacks lighter and more faded.',
   'print_render.glare.roughness': 'How uneven the haze is. 0 is perfectly even.',
   'print_render.glare.blur': 'Smooths out the unevenness in the haze.',
-  'print_render.density_curves_morph.active': 'Meant to turn the print chemistry controls on.',
-  'print_render.density_curves_morph.gamma_factor': 'Meant to set the contrast of the print.',
-  'print_render.density_curves_morph.gamma_factor_fast': 'Meant to set the contrast of the paper’s most sensitive layer.',
-  'print_render.density_curves_morph.gamma_factor_slow': 'Meant to set the contrast of the paper’s less sensitive layers.',
-  'print_render.density_curves_morph.gamma_factor_red': 'Meant to set the contrast of red in the print.',
-  'print_render.density_curves_morph.gamma_factor_green': 'Meant to set the contrast of green in the print.',
-  'print_render.density_curves_morph.gamma_factor_blue': 'Meant to set the contrast of blue in the print.',
-  'print_render.density_curves_morph.developer_exhaustion': 'Meant to act like tired developer in the darkroom.',
+  'print_render.density_curves_morph.active': 'Turns the print chemistry controls on or off. Moving one of them turns it on for you.',
+  'print_render.density_curves_morph.gamma_factor': 'The contrast of the print. Left is softer, right is punchier. The overall brightness stays about the same.',
+  'print_render.density_curves_morph.gamma_factor_fast': 'Contrast, mostly in the bright parts of the print. Left is softer, right is punchier.',
+  'print_render.density_curves_morph.gamma_factor_slow': 'Contrast, mostly in the dark parts of the print. Left is softer with lighter shadows, right has deeper shadows.',
+  'print_render.density_curves_morph.gamma_factor_red': 'The contrast of red only. It can tint the shadows one way and the bright areas the other.',
+  'print_render.density_curves_morph.gamma_factor_green': 'The contrast of green only. It can tint the shadows one way and the bright areas the other.',
+  'print_render.density_curves_morph.gamma_factor_blue': 'The contrast of blue only. It can tint the shadows one way and the bright areas the other.',
+  'print_render.density_curves_morph.developer_exhaustion': 'Acts like tired developer in the darkroom. A very subtle change to how dark and bright areas fade out.',
   'enlarger.preflash_y_filter_shift': 'Tints the pre-flash light between yellow and blue.',
   'enlarger.preflash_m_filter_shift': 'Tints the pre-flash light between magenta and green.',
   'camera.lens_blur_um': 'Makes the photo softer, like an older camera lens. Right is softer.',
@@ -177,13 +177,12 @@ const TIP_ADV = {
   'settings.apply_hanatos2025_adaptation_window': 'A fine adjustment to that method. Leave it on.',
   'settings.apply_hanatos2025_adaptation_surface': 'Another fine adjustment to that method. Normally off.',
   'settings.spectral_gaussian_blur': 'Smooths the light that the film “sees”. Normally 0.',
-  'io.input_gamut_compress.active': 'Meant to tame very strong colors before they reach the film.',
-  'io.input_gamut_compress.algorithm': 'Meant to choose how strong colors are tamed before the film.',
-  'io.input_gamut_compress.knee': 'Meant to set where the taming starts, where it ends and how sharply it comes in.',
-  'io.output_gamut_compress.algorithm': 'Meant to choose how colors that are too strong for the screen are tamed.',
-  'io.output_gamut_compress.knee': 'Meant to set where the taming starts, where it ends and how sharply it comes in.',
+  'io.input_gamut_compress.active': 'Gently tames very strong colors before they reach the film. Leave it on, unless you want the strongest colors untouched.',
+  'io.input_gamut_compress.algorithm': 'Two ways to tame strong colors before the film. The difference is small. “xy” is the standard one.',
+  'io.input_gamut_compress.knee': 'Where the taming starts, where it ends and how sharply it comes in. A lower third number tames more colors.',
+  'io.output_gamut_compress.algorithm': 'How colors that are too strong for the screen are tamed. “cam16ucs” is the standard one. “off” gives the strongest colors, but they can lose detail.',
+  'io.output_gamut_compress.knee': 'Where the taming starts, where it ends and how sharply it comes in. A lower third number makes all colors more muted.',
 };
-const TIP_NOT_WORKING = ['print_render.density_curves_morph.', 'io.input_gamut_compress.', 'io.output_gamut_compress.'];
 
 // Buttons and menus: [selector, name, text, shortcut]
 const TIP_BUTTONS = [
@@ -235,7 +234,6 @@ function tipFor(target) {
     const text = m ? TIP_DIFFUSION[m[1]] : TIP_ADV[path];
     if (!text && !f.tip) return null;
     return { el: adv, name: f.label.charAt(0).toUpperCase() + f.label.slice(1), text: text || f.tip, reset: 'Double-click the name to reset',
-      note: TIP_NOT_WORKING.some((p) => path.startsWith(p)) ? 'Does not change the photo yet in this version.' : '',
       tech: text && localStorage.getItem('sg.expert') === '1' ? f.tip : '' };
   }
   const row = target.closest('[data-k]');
@@ -287,7 +285,6 @@ const Tips = {
     if (t.key) add('', isMac ? t.key : t.key.replace('⌘', 'Ctrl+').replace('⇧', 'Shift+').replace('⌥', 'Alt+'), h, 'kbd');
     add('tip-t', t.text);
     if (t.now) { const n = add('tip-now', ''); add('', t.now[0] + ': ', n, 'b'); n.append(t.now[1]); }
-    if (t.note) add('tip-note', t.note);
     if (t.tech) add('tip-x', 'Technical: ' + t.tech);
     if (t.reset) add('tip-x', t.reset);
     c.classList.remove('hidden');
