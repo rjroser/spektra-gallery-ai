@@ -15,6 +15,7 @@ All images enter the engine as linear ProPhoto RGB float32 arrays.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import os
 import hashlib
 import json
@@ -203,8 +204,10 @@ def _get_path(obj, path):
 
 def _set_path(obj, path, value):
     parts = path.split(".")
+    owners = [obj]
     for part in parts[:-1]:
-        obj = getattr(obj, part)
+        owners.append(getattr(owners[-1], part))
+    obj = owners[-1]
     cur = getattr(obj, parts[-1])
     if isinstance(cur, bool):
         value = bool(value)
@@ -215,7 +218,24 @@ def _set_path(obj, path, value):
     elif isinstance(cur, tuple):
         value = tuple(type(c)(v) if isinstance(c, (int, float)) and not isinstance(c, bool) else v
                       for c, v in zip(cur, value))
-    setattr(obj, parts[-1], value)
+    value = _safe_value(path, value)
+    # print chemistry and gamut compression are read-only objects: swap in a changed copy
+    while type(obj).__dataclass_params__.frozen:
+        obj = dataclasses.replace(obj, **{parts[len(owners) - 1]: value})
+        value = obj
+        owners.pop()
+        obj = owners[-1]
+    setattr(obj, parts[len(owners) - 1], value)
+
+
+def _safe_value(path, value):
+    """Keep typed-in numbers inside what the film engine can render (it stops with an error otherwise)."""
+    if path.startswith("print_render.density_curves_morph.") and not isinstance(value, bool):
+        return min(1.0, max(0.0, value)) if path.endswith("developer_exhaustion") else min(5.0, max(0.1, value))
+    if path.endswith("gamut_compress.knee"):
+        start = min(0.99, max(0.0, value[0]))
+        return (start, max(start + 0.01, value[1]), max(0.1, value[2]))
+    return value
 
 
 def _jsonable(v):
@@ -791,8 +811,8 @@ def decode(path: str, *, fast: bool = False) -> np.ndarray:
         orientation = int(spec.get_int_attribute("Orientation", 1))
     finally:
         inp.close()
-    if px.shape[2] == 1:
-        px = np.repeat(px, 3, axis=2)
+    if px.shape[2] < 3:     # grey, maybe with transparency
+        px = np.repeat(px[..., :1], 3, axis=2)
     px = _orient(px[..., :3], orientation)
     if is_float and ext in {".tif", ".tiff", ".exr"}:
         return _to_prophoto(px, 1.0, "ProPhoto RGB", linear=True, target=target)
@@ -1013,8 +1033,8 @@ def _decode_heif(path: str, target: int | None = None) -> np.ndarray:
     px = np.asarray(hf)
     if px.ndim == 2:
         px = px[..., None]
-    if px.shape[2] == 1:
-        px = np.repeat(px, 3, axis=2)
+    if px.shape[2] < 3:
+        px = np.repeat(px[..., :1], 3, axis=2)
     maxv = 65535.0 if px.dtype == np.uint16 else 255.0
     return _to_prophoto(px, maxv, _heif_colourspace(hf.info), linear=False, target=target)
 

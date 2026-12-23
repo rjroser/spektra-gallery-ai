@@ -75,7 +75,13 @@ def _read_json(path: str, default):
     try:
         with open(path) as f:
             return json.load(f)
+    except FileNotFoundError:
+        return default
     except Exception:
+        # can't be read: keep a copy, because the next save replaces the file
+        with contextlib.suppress(OSError):
+            if not os.path.exists(path + ".damaged"):
+                shutil.copy2(path, path + ".damaged")
         return default
 
 
@@ -303,7 +309,10 @@ class Catalog:
         self.images: dict[str, dict] = data.get("images", {})
         # photos chosen on the Cull screen (paths relative to the folder); None: every photo in the folder
         self.include: list[str] | None = data.get("include")
+        # edited photos whose file isn't there now, by name: their edits come back when the file does
+        self.missing: dict[str, dict] = data.get("missing", {})
         self.lock = threading.RLock()
+        self.save_lock = threading.Lock()
         self._dirty = False
         if everything:
             self.include = None
@@ -314,13 +323,17 @@ class Catalog:
     def prefix(self, iid: str) -> str:
         return os.path.join(self.cache, iid)
 
+    @staticmethod
+    def _worked_on(im: dict) -> bool:
+        return bool(im.get("rating") or im.get("flag")
+                    or engine.normalize_settings(im.get("settings")) != engine.normalize_settings({}))
+
     def include_only(self, names: list[str]) -> None:
         """Show just these photos, plus any already prepared, edited or marked here, so no work is ever dropped."""
         with self.lock:
             if self.include is None:
                 kept = [im["name"] for im in self.images.values()
-                        if im.get("status") == "ready" or im.get("rating") or im.get("flag")
-                        or engine.normalize_settings(im.get("settings")) != engine.normalize_settings({})]
+                        if im.get("status") == "ready" or self._worked_on(im)] + list(self.missing)
             else:
                 kept = self.include
             self.include = sorted(set(kept) | set(names), key=str.lower)
@@ -330,8 +343,8 @@ class Catalog:
         if self.include is not None:
             return [n for n in self.include if os.path.isfile(os.path.join(self.folder, n))]
         # photos in subfolders are only here because they were chosen on the Cull screen: keep them and their edits
-        inner = [im["name"] for im in self.images.values()
-                 if os.sep in im["name"] and os.path.isfile(os.path.join(self.folder, im["name"]))]
+        inner = [name for name in dict.fromkeys([im["name"] for im in self.images.values()] + list(self.missing))
+                 if os.sep in name and os.path.isfile(os.path.join(self.folder, name))]
         files = []
         for name in sorted(os.listdir(self.folder), key=str.lower):
             if name.startswith("."):
@@ -356,6 +369,10 @@ class Catalog:
                 st = os.stat(p)
                 sig = f"{name}|{st.st_size}|{int(st.st_mtime)}"
                 iid = by_name.get(name)
+                if iid is None and name in self.missing:    # it's back, with its edits
+                    im = self.missing.pop(name)
+                    iid = im["id"]
+                    self.images[iid] = im
                 if iid is None:
                     iid = _sha(sig, 12)
                     self.images[iid] = {"id": iid, "name": name, "sig": sig, "status": "pending",
@@ -372,7 +389,9 @@ class Catalog:
                 seen.add(self.images[iid]["id"])
             for iid in list(self.images):
                 if iid not in seen:
-                    del self.images[iid]
+                    im = self.images.pop(iid)
+                    if self._worked_on(im):
+                        self.missing[im["name"]] = im
             self.order = sorted(self.images, key=lambda k: self.images[k]["name"].lower())
             self._dirty = True
 
@@ -382,18 +401,22 @@ class Catalog:
                                         "auto_ev", "thumb_v", "error", "src_w", "src_h")}
 
     def save(self, force=False):
-        with self.lock:
-            if not (self._dirty or force):
-                return
-            data = {"folder": self.folder, "images": self.images}
-            if self.include is not None:
-                data["include"] = self.include
-            self._dirty = False
-        try:
-            _atomic_write_json(self.path, data)
-        except Exception:
-            self._dirty = True      # e.g. disk full: keep trying, the edits are only in memory
-            raise
+        with self.save_lock:        # one at a time: they write the same file
+            with self.lock:
+                if not (self._dirty or force):
+                    return
+                # a copy, because edits go on while this is written
+                data = {"folder": self.folder, "images": {iid: dict(im) for iid, im in self.images.items()}}
+                if self.include is not None:
+                    data["include"] = self.include
+                if self.missing:
+                    data["missing"] = dict(self.missing)
+                self._dirty = False
+            try:
+                _atomic_write_json(self.path, data)
+            except Exception:
+                self._dirty = True      # e.g. disk full: keep trying, the edits are only in memory
+                raise
 
     def mark(self):
         self._dirty = True
@@ -403,6 +426,7 @@ class App:
     def __init__(self):
         self.prefs = Prefs()
         self.catalog: Catalog | None = None
+        self.open_lock = threading.RLock()      # held while the open folder changes, and while edits are taken in
         self.seq = 0
         self.changed: dict[str, int] = {}        # image id -> seq
         self.cond = threading.Condition()
@@ -471,18 +495,23 @@ class App:
         folder = os.path.abspath(os.path.expanduser(folder))
         if not os.path.isdir(folder):
             raise ValueError(f"Not a folder: {folder}")
-        if self.catalog:
-            self.catalog.save(force=True)
-        with CACHE.lock:
-            cat = Catalog(folder, only, everything)
-            for im in cat.images.values():      # carry over what was decided while culling
-                for k, v in (marks or {}).get(im["name"], {}).items():
-                    if v and not im.get(k):
-                        im[k] = v
-            self.catalog = cat
+        with self.open_lock:
+            if self.catalog:
+                self.catalog.save(force=True)
+            if self.import_pool:        # what isn't prepared yet is started again when that folder is opened
+                self.import_pool.shutdown(wait=False, cancel_futures=True)
+                self.import_pool = None
+            with CACHE.lock:
+                cat = Catalog(folder, only, everything)
+                for im in cat.images.values():      # carry over what was decided while culling
+                    for k, v in (marks or {}).get(im["name"], {}).items():
+                        if v and not im.get(k):
+                            im[k] = v
+                self.catalog = cat
         with self.cond:
             self.changed.clear()
             self.seq += 1
+            self.cond.notify_all()
         rec = [f for f in self.prefs.data.get("recent", []) if f != folder]
         self.prefs.data["recent"] = [folder] + rec[:9]
         self.prefs.save()
@@ -588,6 +617,8 @@ class App:
             if im is not None:
                 try:
                     self._import_ready(cat, iid, fut.result())
+                except cf.CancelledError:       # another folder was opened
+                    im["status"] = "pending"
                 except cf.BrokenExecutor:
                     broken.append(iid)
                 except Exception as e:  # noqa: BLE001
@@ -602,9 +633,9 @@ class App:
             im["status"] = "importing"
             try:
                 fut = pool.submit(workers.import_one, os.path.join(cat.folder, im["name"]), cat.prefix(iid))
-            except cf.BrokenExecutor as e:      # a worker already crashed while we were still queueing
+            except (cf.BrokenExecutor, RuntimeError) as e:  # a worker already crashed while we were still queueing
                 fut = cf.Future()
-                fut.set_exception(e)
+                fut.set_exception(e if isinstance(e, cf.BrokenExecutor) else cf.CancelledError())   # (or: it was closed)
             fut.add_done_callback(lambda f, iid=iid: done(iid, f))
             self.bump(iid)
 
@@ -699,7 +730,27 @@ class App:
                     traceback.print_exc()
 
     # -- settings ---------------------------------------------------------------
+    def _elsewhere(self, body: dict, change) -> bool:
+        """An edit made in a folder that isn't the open one any more (an import opens one by itself): save it there."""
+        folder = body.get("folder")
+        if not folder or (self.catalog and self.catalog.folder == folder):
+            return False
+        path = os.path.join(APP_DIR, "catalogs", _sha(folder) + ".json")
+        data = _read_json(path, {})
+        for iid, im in data.get("images", {}).items():
+            change(iid, im)
+        if data.get("images"):
+            _atomic_write_json(path, data)
+        return True
+
     def update_settings(self, body: dict) -> dict:
+        with self.open_lock:
+            new = body.get("settings_by_id", {})
+            if self._elsewhere(body, lambda iid, im: iid in new and im.update(settings=engine.normalize_settings(new[iid]))):
+                return {"settings": {}}
+            return self._update_settings(body)
+
+    def _update_settings(self, body: dict) -> dict:
         cat = self._cat()
         out = {}
         with cat.lock:
@@ -726,6 +777,13 @@ class App:
         return {"settings": out}
 
     def update_meta(self, body: dict):
+        with self.open_lock:
+            new = {k: int(body[k]) for k in ("rating", "flag") if k in body}
+            if self._elsewhere(body, lambda iid, im: iid in body.get("ids", []) and im.update(new)):
+                return {"ok": True}
+            return self._update_meta(body)
+
+    def _update_meta(self, body: dict):
         cat = self._cat()
         with cat.lock:
             for iid in body.get("ids", []):
@@ -957,6 +1015,35 @@ class App:
         return data
 
     # -- export ------------------------------------------------------------------
+    @staticmethod
+    def _export_paths(cat: Catalog, ids: list[str], out_dir: str, suffix: str, ext: str) -> dict[str, str]:
+        """Where each photo is saved. Photos that share a name (a.jpg and a.png) get different ones, the same every
+        time. In a folder of photos nothing that is already there is replaced: it could be an original."""
+        stems = {iid: os.path.splitext(cat.images[iid]["name"])[0] for iid in cat.order}
+        used, names = {s.lower() for s in stems.values()}, {}
+        first = set()
+        for iid, stem in stems.items():
+            name, n = stem, 0
+            if stem.lower() in first:
+                while name.lower() in used:
+                    n += 1
+                    name = f"{stem}-{n}"
+            first.add(stem.lower())
+            used.add(name.lower())
+            names[iid] = name
+        photos = {os.path.realpath(os.path.dirname(os.path.join(cat.folder, im["name"]))) for im in cat.images.values()}
+        opened = os.path.exists(os.path.join(APP_DIR, "catalogs", _sha(os.path.abspath(out_dir)) + ".json"))
+        out, taken = {}, set()
+        for iid in ids:
+            path, n = os.path.join(out_dir, f"{names[iid]}{suffix}{ext}"), 0
+            keep = opened or os.path.realpath(os.path.dirname(path)) in photos
+            while keep and (os.path.exists(path) or path.lower() in taken):
+                n += 1
+                path = os.path.join(out_dir, f"{names[iid]}{suffix}-{n}{ext}")
+            taken.add(path.lower())
+            out[iid] = path
+        return out
+
     def export(self, body: dict) -> dict:
         cat = self._cat()
         ids = [i for i in body.get("ids", []) if i in cat.images and cat.images[i]["status"] == "ready"]
@@ -967,16 +1054,15 @@ class App:
         out_dir = os.path.expanduser(body.get("out_dir") or exports_folder(cat.folder))
         opts = {"mode": body.get("mode", "full"), "format": fmt, "quality": int(body.get("quality", 92)),
                 "long_edge": int(body["long_edge"]) if body.get("long_edge") else None}
-        suffix = body.get("suffix", "")
+        paths = self._export_paths(cat, ids, out_dir, body.get("suffix") or "", ext)
         jid = _sha(f"{time.time()}{ids}", 8)
         job = {"id": jid, "total": len(ids), "done": 0, "failed": 0, "items": {}, "out_dir": out_dir,
                "started": time.time(), "mode": opts["mode"], "finished": None, "cancelled": False}
         for iid in ids:
             im = cat.images[iid]
-            stem = os.path.splitext(im["name"])[0]
             job["items"][iid] = {"name": im["name"], "status": "queued"}
             self.exports.add(job, iid, os.path.join(cat.folder, im["name"]), copy.deepcopy(im["settings"]),
-                             im.get("auto_ev", 0.0), os.path.join(out_dir, f"{stem}{suffix}{ext}"), opts)
+                             im.get("auto_ev", 0.0), paths[iid], opts)
         with self.jobs_lock:
             self.jobs[jid] = job
         self.exports.pump()
@@ -1216,9 +1302,21 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, b"not found", "text/plain")
         self._send(200, data, ctype)
 
+    def _from_app(self) -> bool:
+        """Only the app's own page may use this server. Websites open in a browser can reach it too, and must not
+        be able to read or change anything."""
+        host = self.headers.get("Host", "")
+        origin = self.headers.get("Origin")
+        ok = host.rsplit(":", 1)[0] in ("127.0.0.1", "localhost") and origin in (None, f"http://{host}")
+        if not ok:
+            self.close_connection = True
+            self._json({"error": "not allowed"}, 403)
+        return ok
+
     def do_GET(self):
         try:
-            self._get()
+            if self._from_app():
+                self._get()
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as e:  # noqa: BLE001
@@ -1227,7 +1325,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            self._post()
+            if self._from_app():
+                self._post()
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as e:  # noqa: BLE001
@@ -1241,7 +1340,7 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             return self._file(os.path.join(STATIC, "index.html"), "text/html; charset=utf-8")
         if path.startswith("/static/"):
-            name = os.path.normpath(path[len("/static/"):])
+            name = os.path.normpath(path[len("/static/"):].lstrip("/"))
             if name.startswith(".."):
                 return self._send(403, b"", "text/plain")
             ctype = {"js": "text/javascript", "css": "text/css", "svg": "image/svg+xml",
@@ -1619,7 +1718,7 @@ def _shutdown(app: "App | None"):
     for pool in [app.preview_pool, app.export_pool, app.import_pool]:
         if pool is None:
             continue
-        for p in list(getattr(pool, "_processes", {}).values()):
+        for p in list((getattr(pool, "_processes", None) or {}).values()):
             try:
                 p.terminate()
             except Exception:

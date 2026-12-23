@@ -35,11 +35,22 @@ The Feedback button sends to the owner's private Google Form (`app/feedback.py`)
 address is in this public repository. The button is hidden while `FORM_ID` is empty. Changing the form's questions
 changes their entry numbers. To test, point `SPEKTRA_FEEDBACK_URL` at a local server that answers `/formResponse`.
 
+## Saving edits
+The page saves one batch at a time (`flushSaves`) and names the folder it belongs to, because an import opens another
+folder by itself. Call `leaveFolder()` before loading a different one. A catalog's `missing` holds the edits of photos
+whose file is gone; they return with the file, so never clear it. Exports into a folder of photos never replace a file.
+The server answers only the app's own page (`_from_app`).
+
 ## Noise reduction
 `app/denoise.py` runs on the linear photo, after AI Remove and before the film simulation. The AI model is in
 `app/denoise_models/` (15 MB, GPLv3, ships inside normal updates; made by `build/denoise_model.py`). On a Mac it runs
 on the graphics chip through onnxruntime's CoreML, checks itself against the processor, and falls back to it. Raise
 `AI_VERSION` if its result changes, and `COREML_CACHE_KEY` (in the script) if the model does. Thumbnails skip it.
+
+## Hover descriptions
+`app/static/tips.js` holds the plain-language text shown when the mouse rests on a setting, button or film. Any new
+setting, button or film stock needs an entry there. Check which way a slider goes against the engine before writing it.
+The switch is in the ? window.
 
 ## First-launch tour
 `TOUR_VERSION` in `app/static/app.js` controls the welcome tour. The owner wants it to pop up again after
