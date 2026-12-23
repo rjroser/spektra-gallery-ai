@@ -19,6 +19,10 @@ restart. If you choose **Later**, it asks again after a day, and **Update availa
 check by hand under **?** > **Check for updates**. Updates are signed: the app refuses anything not signed with the
 publisher's key. An update that fails to start twice is skipped and the previous version is used.
 
+## What does this setting do?
+Rest the mouse on any setting, button or section title while editing, and a short description appears. To turn the
+descriptions off, click **?** and untick **Describe settings when I rest the mouse on them**.
+
 ## Why it's fast
 * **Live editing on the GPU.** The per-pixel part of spektrafilm (spectral exposure, couplers, print, scan) gets baked into
   a 41³ 3D LUT in about 0.05–0.1 s on every change, and WebGL applies it to a 2048 px preview. Exposure, white balance,
