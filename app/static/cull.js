@@ -485,6 +485,7 @@ async function cullImportDialog() {
   });
 }
 async function cullOpened(n) {
+  await leaveFolder();
   const r = await api.postJSON('/api/catalog');
   S.init.recent = r.recent; S.seq = 0; loadCatalog(r.catalog); setView('library');
   toast(`Imported ${plural(n, 'photo')}`, 3500);
@@ -526,6 +527,7 @@ function cullKey(e) {
       const n = C.list[clamp(i + d * cols, 0, C.list.length - 1)];
       if (e.shiftKey && n) { C.sel.add(n); cullGo(n, { keepSel: true }); } else cullGo(n);
     } else {        // next or previous group
+      if (!cItem()) return true;      // the filter hides every photo
       let j = i; const g = cItem().g;
       while (C.list[j] && cItem(C.list[j]).g === g) j += d;
       if (d < 0 && C.list[j]) { const pg = cItem(C.list[j]).g; while (C.list[j - 1] && cItem(C.list[j - 1]).g === pg) j--; }
