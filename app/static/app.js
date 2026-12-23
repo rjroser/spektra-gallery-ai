@@ -1,5 +1,5 @@
 'use strict';
-/* Spektra Gallery front end: library grid, develop view with a WebGL renderer
+/* Foxden front end: library grid, develop view with a WebGL renderer
    that applies spektrafilm-baked 3D LUTs live, batch tools and export queue. */
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -1810,7 +1810,7 @@ function exportDialog() {
     <div class="mrow"><span>Format</span><select id="x-fmt"><option value="jpg">JPEG</option><option value="tif16">TIFF 16-bit</option><option value="tif8">TIFF 8-bit</option><option value="png">PNG</option></select></div>
     <div class="mrow" id="x-qrow"><span>JPEG quality</span><input type="number" id="x-q" min="50" max="100" value="${le.quality || 92}"></div>
     <div class="mrow"><span>Size</span><select id="x-size"><option value="">Full resolution</option><option value="6000">Long edge 6000 px</option><option value="4000">Long edge 4000 px</option><option value="3000">Long edge 3000 px</option><option value="2048">Long edge 2048 px</option><option value="1600">Long edge 1600 px</option></select></div>
-    <div class="mrow"><span>Folder</span><div style="display:flex;gap:6px"><input type="text" id="x-dir" placeholder="${S.folder}/Spektra Exports" value="${le.out_dir || ''}"><button id="x-pick">Choose…</button></div></div>
+    <div class="mrow"><span>Folder</span><div style="display:flex;gap:6px"><input type="text" id="x-dir" placeholder="${S.exports}" value="${le.out_dir || ''}"><button id="x-pick">Choose…</button></div></div>
     <div class="mrow"><span>File suffix</span><input type="text" id="x-suf" value="${le.suffix ?? ''}" placeholder="e.g. _portra"></div>
     <div class="mrow"><span>Processor cores</span><select id="x-w"><option value="">All available (${S.init.max_export_workers || 1})</option>${Array.from({ length: Math.max(0, (S.init.max_export_workers || 1) - 1) }, (_, i) => i + 1).map((n) => `<option value="${n}" ${n === S.init.export_cores ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
     <div class="note">Exports use your Mac's performance cores, as many as its memory allows. Each photo is split into tiles that are rendered at the same time, so even a single photo exports quickly. Choose fewer cores to keep the Mac more responsive while exporting.</div>
@@ -1860,7 +1860,7 @@ function helpDialog() {
 // TOUR_VERSION: everyone sees the tour once more after installing it.
 const TOUR_VERSION = 3;
 const TOUR_STEPS = [
-  { title: 'Welcome to Spektra Gallery AI', text: 'A quick tour of the main buttons. It takes about a minute, and you can skip it at any time.' },
+  { title: 'Welcome to Foxden', text: 'A quick tour of the main buttons. It takes about a minute, and you can skip it at any time.' },
   { el: '#btn-folder', title: 'Open your photos', text: 'Pick a folder of photos here (⌘O). RAW, TIFF, JPEG and PNG all work, and your original files are never changed. Your recent folders are listed here too.' },
   { el: '#view-seg [data-view=cull]', title: 'Cull before you import', text: 'Look through a memory card or folder right away. The app groups similar shots and points out closed eyes and missed focus. Press P to pick and X to reject, then import only the photos you picked. Press C to open it.' },
   { el: '#view-seg', title: 'Library and Develop', text: 'Library shows all your photos as a grid. Develop is where you edit one photo up close. Press G for Library and D for Develop.' },
@@ -1940,11 +1940,11 @@ async function openFolder(path, { ask = true, everything = false } = {}) {
 }
 function loadCatalog(cat) {
   for (const [, v] of texCache) { R.del(v.tex); R.del(v.halo); } texCache.clear(); shown.clear();
-  S.folder = cat ? cat.folder : null; S.chosen = !!(cat && cat.chosen); S.images = []; S.byId.clear(); S.sel.clear(); S.active = null; S.history = []; S.redo = [];
+  S.folder = cat ? cat.folder : null; S.exports = cat ? cat.exports : null; S.chosen = !!(cat && cat.chosen); S.images = []; S.byId.clear(); S.sel.clear(); S.active = null; S.history = []; S.redo = [];
   if (cat) for (const im of cat.images) { S.byId.set(im.id, im); S.images.push(im.id); }
   $('#folder-name').textContent = S.folder ? S.folder.split('/').filter(Boolean).pop() : 'Open a folder…';
   $('#folder-name').title = S.folder || '';
-  document.title = S.folder ? `${S.folder.split('/').filter(Boolean).pop()} — Spektra Gallery AI` : 'Spektra Gallery AI';
+  document.title = S.folder ? `${S.folder.split('/').filter(Boolean).pop()} — Foxden` : 'Foxden';
   applyFilter(); buildRecent();
   if (S.filtered.length) setActive(S.filtered[0]);
   syncControls();

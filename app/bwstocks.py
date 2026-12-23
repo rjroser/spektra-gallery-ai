@@ -1,4 +1,4 @@
-"""Black & white film stocks for Spektra Gallery.
+"""Black & white film stocks for Foxden.
 
 spektrafilm's released engine (0.3.4) only runs 3-channel colour profiles. The B&W profiles
 (Kodak Double-X 5222, Tri-X Reversal 7266, Print Film 2302) come from spektrafilm's development

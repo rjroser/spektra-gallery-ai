@@ -1,10 +1,16 @@
-# Spektra Gallery AI: how to change it and publish an update
+# Foxden: how to change it and publish an update
 
 - `app/` is the source of truth for the editor. Edit it here, never inside an installed .app.
 - Every installed copy reads `updates/latest.json` from the `main` branch. Pushing it releases to all users,
   so publish only when the owner says to.
 - The private signing key is on the owner's Macs, in `~/Spektra Gallery Updates/PRIVATE - do not share` (the home folder, not Documents: iCloud syncs Documents).
   Never copy it here, print it or commit it. Sign on the Mac.
+
+## The name
+The app was called Spektra Gallery AI until 1.9. Only what people see says Foxden. Never rename the repository, the
+`SpektraGalleryAI` folders in `~/Library`, the bundle identifier, the Keychain names, the `Server` header or the
+`SPEKTRA_*` variables: installed copies, saved edits and updates depend on them. Updates change the name and the Dock
+icon only while the app is open; the name in Finder needs a new .app, made on a Mac by `build/rename_app.sh`.
 
 ## Publish an update
 1. Change `app/`, and test it.

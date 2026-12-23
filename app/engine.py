@@ -1,4 +1,4 @@
-"""Rendering engine for Spektra Gallery.
+"""Rendering engine for Foxden.
 
 Wraps the spektrafilm runtime with three render paths:
 

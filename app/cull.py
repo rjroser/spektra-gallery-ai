@@ -28,7 +28,7 @@ THUMB = 420
 VIEW = 2048
 CHECK = 4096        # eyes and focus are checked at about this size or more
 UNREADABLE = "Can't be read. The file may be damaged, or its camera too new for this Mac."
-SKIP_DIRS = {"spektra exports", "$recycle.bin", "system volume information"}
+SKIP_DIRS = {"foxden exports", "spektra exports", "$recycle.bin", "system volume information"}
 SKIP_SUFFIX = (".app", ".photoslibrary", ".lrdata", ".lrcat-data", ".cocatalog", ".cosessiondb")
 
 

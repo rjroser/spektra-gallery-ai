@@ -1,4 +1,4 @@
-"""Signed, in-app updates for Spektra Gallery AI.
+"""Signed, in-app updates for Foxden (formerly Spektra Gallery AI; the folder and repository names below must not change).
 
 A release is a small zip of the editor's own code, published in a public GitHub repository next to
 `latest.json` (the manifest) and `latest.json.sig` (its Ed25519 signature). The app only ever runs an

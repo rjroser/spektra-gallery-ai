@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make a signed update of Spektra Gallery AI.
+"""Make a signed update of Foxden.
 
   python3 publish.py keygen  KEYFILE
   python3 publish.py prepare --src app --out updates --version 1.3 --note "What changed" [--note ...]
