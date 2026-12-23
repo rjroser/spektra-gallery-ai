@@ -1833,7 +1833,8 @@ function exportDialog() {
 function helpDialog() {
   const k = (a, b) => `<span><kbd>${a}</kbd></span><span>${b}</span>`;
   const m = isMac ? '⌘' : 'Ctrl+';
-  modal(`<h2>Keyboard shortcuts</h2><div class="keys">
+  modal(`<div class="about"><img src="/static/AppIcon.png" alt=""><div><b>Foxden</b><span>A photo editor by Fox Grove Films</span></div></div>
+    <h2>Keyboard shortcuts</h2><div class="keys">
     ${k('G / D', 'Library / Develop')}${k('← →  ↑ ↓', 'Previous / next photo (⇧ extends selection)')}
     ${k('0 – 5', 'Star rating')}${k('P / X / U', 'Pick / reject / unflag')}
     ${k(m + 'A', 'Select all shown')}${k(m + 'C  /  ' + m + '⇧C', 'Copy settings / choose what to copy')}

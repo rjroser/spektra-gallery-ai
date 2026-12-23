@@ -1,4 +1,5 @@
 FOXDEN
+A photo editor by Fox Grove Films
 (formerly Spektra Gallery AI)
 
 You need: a Mac with an Apple chip (M1 or newer) on macOS 14 or later.

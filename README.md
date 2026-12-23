@@ -1,5 +1,7 @@
 # Foxden
 
+**A photo editor by Fox Grove Films.**
+
 Formerly **Spektra Gallery AI**. The folders that hold your edits, presets and logs still use the old name, so nothing
 has to be moved. On first launch it imports presets and recent folders from the original Spektra Gallery, if you had it.
 

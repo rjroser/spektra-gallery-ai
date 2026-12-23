@@ -35,6 +35,10 @@ select:focus, input:focus { border-color: #5a6068; }
 #top { height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 12px; background: var(--bg2); border-bottom: 1px solid var(--line); }
 .brand { font-weight: 700; letter-spacing: .2px; display: flex; align-items: center; gap: 8px; margin-right: 6px; }
 .brand .mark { width: 22px; height: 22px; }
+.about { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.about img { width: 52px; height: 52px; }
+.about b { display: block; font-size: 17px; }
+.about span { color: var(--dim); }
 .folder { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: transparent; }
 .seg { display: flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
 .seg button { border: 0; border-radius: 0; background: transparent; padding: 5px 12px; }
