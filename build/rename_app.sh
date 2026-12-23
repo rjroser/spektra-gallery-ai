@@ -7,7 +7,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$1"; OUT="$2"; A="$OUT/Foxden.app"; C="$A/Contents"; R="$C/Resources"
 [ -f "$SRC/Contents/Resources/app/models/lama_fp32.onnx" ] || { echo "Not a complete copy of the app: $SRC"; exit 1; }
 [ ! -e "$A" ] || { echo "$A already exists"; exit 1; }
-mkdir -p "$OUT"; cp -R "$SRC" "$A"
+mkdir -p "$OUT"; cp -R "$SRC" "$A"; chmod -R u+w "$A"   # some installed files are read-only
 OLD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$C/Info.plist")"
 [ "$OLD" = Foxden ] || mv "$C/MacOS/$OLD" "$C/MacOS/Foxden"
 # new code, keeping only the big model. Old compiled files must go: Python would run them instead of the new code.

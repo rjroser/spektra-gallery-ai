@@ -212,8 +212,8 @@ def choose(bundled: str) -> str:
             continue
         try:
             if v <= vkey(read_version(bundled)):
-                shutil.rmtree(folder, ignore_errors=True)   # the .app itself is newer now
-                continue
+                continue   # the .app itself is newer. Kept: an older .app still installed runs its code from here, and
+                           # would otherwise fall back to a version too old to keep all of today's edits
             if v <= best_v or _tries(folder) >= 2:          # an update that failed to start twice is skipped
                 continue
             m = check_folder(folder)
