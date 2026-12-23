@@ -212,6 +212,11 @@ input[type=range].f-m::-webkit-slider-runnable-track { background: linear-gradie
 .modal .radio label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
 .modal .radio small { color: var(--dim); display: block; }
 .modal input[type=text] { width: 100%; }
+#fb-kind { width: max-content; }
+#fb-text { background: var(--bg2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 8px; outline: none; display: block; width: 100%; margin: 10px 0 8px; resize: vertical; font: inherit; line-height: 1.45; }
+#fb-text:focus { border-color: var(--dim); }
+#fb-contact { margin-bottom: 10px; }
+#fb-msg { color: var(--accent2); margin: 12px 0 0; }
 .keys { display: grid; grid-template-columns: 110px 1fr; gap: 4px 12px; }
 .keys kbd { background: var(--bg2); border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; font: 11px ui-monospace, Menlo, monospace; }
 

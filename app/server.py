@@ -35,6 +35,7 @@ sys.path.insert(0, HERE)
 import cull  # noqa: E402
 import denoise  # noqa: E402
 import engine  # noqa: E402
+import feedback  # noqa: E402
 import flux  # noqa: E402
 import gemini  # noqa: E402
 import updater  # noqa: E402
@@ -1358,6 +1359,8 @@ class Handler(BaseHTTPRequestHandler):
                 "max_export_workers": max_export_workers(),
                 "catalog": self._catalog_payload(cat) if cat else None,
                 "seq": app.seq, "version": UPDATER.current,
+                "feedback": {"details": feedback.details(UPDATER.current), "kinds": feedback.KINDS,
+                             "max": feedback.MAX_MESSAGE} if feedback.available() else None,
                 "tour_seen": int(app.prefs.data.get("tour_seen", 0)),   # newest tour version seen, 0 = none
             })
         if path == "/api/poll":
@@ -1477,6 +1480,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "Photos are still being copied. Restart when that finishes."}, 400)
             restart_app(app)
             return self._json({"ok": True})
+        if path == "/api/feedback":
+            try:
+                if body.get("browser"):   # sending failed: open the form's own page, filled in
+                    webbrowser.open(feedback.form_link(body, UPDATER.current))
+                else:
+                    feedback.send(body, UPDATER.current)
+                return self._json({"ok": True})
+            except feedback.FeedbackError as e:
+                return self._json({"error": str(e)}, 400)
         if path == "/api/rescan":
             cat = app._cat()
             return self._json({"catalog": self._catalog_payload(app.open_folder(cat.folder))})
