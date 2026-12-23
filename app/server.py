@@ -1706,7 +1706,7 @@ def _shutdown(app: "App | None"):
     for pool in [app.preview_pool, app.export_pool, app.import_pool]:
         if pool is None:
             continue
-        for p in list(getattr(pool, "_processes", {}).values()):
+        for p in list((getattr(pool, "_processes", None) or {}).values()):
             try:
                 p.terminate()
             except Exception:
