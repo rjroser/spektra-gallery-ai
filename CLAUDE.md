@@ -30,6 +30,11 @@ models are small, use the onnxruntime already in the .app, and ship inside norma
 (`publish.py` leaves out folders named `models`). A folder's catalog may have an `include` list: only those photos are
 shown. Photos already prepared, edited or marked must never be dropped from it.
 
+## Feedback
+The Feedback button sends to the owner's private Google Form (`app/feedback.py`), so nobody needs an account and no email
+address is in this public repository. The button is hidden while `FORM_ID` is empty. Changing the form's questions
+changes their entry numbers. To test, point `SPEKTRA_FEEDBACK_URL` at a local server that answers `/formResponse`.
+
 ## Noise reduction
 `app/denoise.py` runs on the linear photo, after AI Remove and before the film simulation. The AI model is in
 `app/denoise_models/` (15 MB, GPLv3, ships inside normal updates; made by `build/denoise_model.py`). On a Mac it runs

@@ -2097,6 +2097,52 @@ function setupKeys() {
   });
 }
 
+// ------------------------------------------------------------------ feedback
+// Sent by the app to the owner's private form (app/feedback.py). What was typed is kept until it has been sent,
+// so closing the window or losing the connection never loses it.
+let feedbackDraft = {};
+function feedbackDialog() {
+  const f = S.init.feedback; if (!f) return;
+  const d = feedbackDraft;
+  modal(`<h2>Send feedback</h2>
+    <div class="seg" id="fb-kind">${f.kinds.map((k) => `<button data-k="${esc_(k)}">${esc_(k)}</button>`).join('')}</div>
+    <textarea id="fb-text" rows="7" maxlength="${f.max}" aria-label="Your feedback"></textarea>
+    <input type="text" id="fb-contact" maxlength="200" placeholder="Your name or email, if you'd like a reply (optional)" aria-label="Your name or email (optional)">
+    <label class="check"><input type="checkbox" id="fb-details"> Include app and Mac details</label>
+    <div class="note">${esc_(f.details)}. Your photos and file names are never sent.</div>
+    <p id="fb-msg" class="hidden" role="alert"></p>
+    <div class="actions"><button class="hidden" id="fb-web">Open in browser</button><div class="spacer"></div><button id="fb-cancel">Cancel</button><button class="primary" id="fb-send">Send</button></div>`, (m, close) => {
+    const text = $('#fb-text', m), contact = $('#fb-contact', m), details = $('#fb-details', m), go = $('#fb-send', m);
+    const hints = ['What would you like Foxden to do?', 'What happened, and what were you doing just before?', "What's on your mind?"];
+    const setKind = (k) => {
+      d.kind = k; text.placeholder = hints[f.kinds.indexOf(k)] || '';
+      $$('#fb-kind button', m).forEach((b) => { b.classList.toggle('on', b.dataset.k === k); b.setAttribute('aria-pressed', b.dataset.k === k); });
+    };
+    const ready = () => { go.disabled = !text.value.trim(); };
+    text.value = d.message || ''; contact.value = d.contact || ''; details.checked = d.details !== false;
+    setKind(d.kind || f.kinds[0]); ready();
+    $$('#fb-kind button', m).forEach((b) => (b.onclick = () => { setKind(b.dataset.k); text.focus(); }));
+    text.oninput = () => { d.message = text.value; ready(); };
+    contact.oninput = () => { d.contact = contact.value; };
+    details.onchange = () => { d.details = details.checked; };
+    $('#fb-cancel', m).onclick = close;
+    $('#fb-web', m).onclick = () => api.postJSON('/api/feedback', { ...d, browser: true }).catch((e) => toast(e.message, 3500));
+    go.onclick = async () => {
+      go.disabled = true; go.textContent = 'Sending…'; text.disabled = contact.disabled = true;
+      try {
+        await api.postJSON('/api/feedback', d);
+        feedbackDraft = { contact: d.contact, details: d.details };
+        close(); toast('Thank you! Your feedback was sent.', 3500);
+      } catch (e) {
+        $('#fb-msg', m).textContent = `${e.message} What you wrote is still here.`;
+        $('#fb-msg', m).classList.remove('hidden'); $('#fb-web', m).classList.remove('hidden');
+        go.textContent = 'Try again'; text.disabled = contact.disabled = false; ready();
+      }
+    };
+    text.focus();
+  });
+}
+
 // ------------------------------------------------------------------ updates
 const esc_ = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 async function checkUpdates(manual) {
@@ -2162,6 +2208,7 @@ async function boot() {
   $('#btn-folder').onclick = (e) => { e.stopPropagation(); folderMenu(); };
   $('#btn-empty-open').onclick = () => openFolder(); $('#btn-empty-cull').onclick = () => setView('cull');
   $('#btn-export').onclick = exportDialog; $('#btn-help').onclick = helpDialog;
+  $('#btn-feedback').onclick = feedbackDialog; $('#btn-feedback').classList.toggle('hidden', !S.init.feedback);
   $('#btn-jobs').onclick = (e) => { e.stopPropagation(); showJobs($('#jobs-pop').classList.contains('hidden')); };
   document.addEventListener('mousedown', (e) => {
     if (!e.target.closest('#folder-menu') && !e.target.closest('#btn-folder')) $('#folder-menu').classList.add('hidden');
