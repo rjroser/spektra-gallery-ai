@@ -349,3 +349,13 @@ body.culling #left, body.culling #center, body.culling #right, body.culling #top
 #nz-map { position: relative; align-self: center; margin-bottom: 8px; cursor: crosshair; overflow: hidden; border-radius: 4px; line-height: 0; }
 #nz-map img { max-width: 100%; max-height: 200px; }
 #nz-map i { position: absolute; border: 1.5px solid var(--accent); box-shadow: 0 0 0 1px rgba(0,0,0,.5); pointer-events: none; }
+
+/* descriptions when the mouse rests on a setting */
+#tip { position: fixed; z-index: 70; width: max-content; max-width: 270px; padding: 9px 12px 10px; pointer-events: none; line-height: 1.45;
+  background: var(--panel2); border: 1px solid #4a4f55; border-radius: 8px; box-shadow: 0 8px 26px rgba(0,0,0,.5); animation: tip-in .12s ease-out; }
+#tip .tip-h { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 3px; color: var(--accent2); }
+#tip kbd { font: inherit; font-size: 11px; color: var(--text); background: var(--bg2); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; white-space: nowrap; }
+#tip .tip-now { margin-top: 7px; padding-top: 7px; border-top: 1px solid #40454b; }
+#tip .tip-x { margin-top: 6px; color: #a3a8ae; font-size: 11.5px; }
+@keyframes tip-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { #tip { animation: none; } }

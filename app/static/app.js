@@ -39,6 +39,7 @@ const S = {
 const LABEL_GROUPS = { stock: 'Film & print stock', exposure: 'Exposure', wb: 'White balance', enlarger: 'Negative & enlarger',
   tone: 'Tone & color', wheels: 'Color wheels', effects: 'Grain & optics', denoise: 'Noise reduction', advanced: 'Diffusion filters & advanced', remove: 'AI removals', geometry: 'Crop & rotate' };
 
+// what each one does, in plain words, is in tips.js
 const SECTIONS = [
   { title: 'Film stock', rows: [
     { k: 'film', type: 'film', label: 'Film' },
@@ -47,37 +48,37 @@ const SECTIONS = [
   ] },
   { title: 'Exposure & white balance', extra: 'autowb', rows: [
     { k: 'auto_exposure', type: 'check', label: 'Auto exposure', dyn: 'autoev' },
-    { k: 'exposure', label: 'Exposure', min: -4, max: 4, step: 0.05, fmt: 2, tip: 'Camera exposure into the film (stops). Instant.' },
-    { k: 'temp', label: 'Temperature', min: -100, max: 100, step: 1, fmt: 0, cls: 'wb-t', tip: 'Relative to as-shot. Instant.' },
-    { k: 'tint', label: 'Tint', min: -100, max: 100, step: 1, fmt: 0, cls: 'wb-g', tip: 'Green ↔ magenta. Instant.' },
+    { k: 'exposure', label: 'Exposure', min: -4, max: 4, step: 0.05, fmt: 2 },
+    { k: 'temp', label: 'Temperature', min: -100, max: 100, step: 1, fmt: 0, cls: 'wb-t' },
+    { k: 'tint', label: 'Tint', min: -100, max: 100, step: 1, fmt: 0, cls: 'wb-g' },
   ] },
   { title: 'Negative & enlarger', rows: [
-    { k: 'neg_exposure', label: 'Neg. exposure', min: -4, max: 4, step: 0.05, fmt: 2, tip: 'Over/under-expose the negative. The enlarger compensates, so this changes the film response (density, saturation, shadow/highlight roll-off) rather than brightness.' },
-    { k: 'print_exposure', label: 'Print exposure', min: -2, max: 2, step: 0.02, fmt: 2, tip: 'Enlarger exposure in stops (print brightness).' },
-    { k: 'y_filter', label: 'Y filter',  min: -30, max: 30, step: 0.5, fmt: 1, cls: 'f-y', tip: 'Enlarger yellow filtration. + adds yellow filter = bluer print, − = yellower print.' },
-    { k: 'm_filter', label: 'M filter', min: -30, max: 30, step: 0.5, fmt: 1, cls: 'f-m', tip: 'Enlarger magenta filtration. + = greener print, − = more magenta.' },
-    { k: 'preflash', label: 'Pre-flash', min: 0, max: 0.1, step: 0.001, fmt: 3, tip: 'Pre-flash the paper to retain highlights / lift blacks.' },
+    { k: 'neg_exposure', label: 'Neg. exposure', min: -4, max: 4, step: 0.05, fmt: 2 },
+    { k: 'print_exposure', label: 'Print exposure', min: -2, max: 2, step: 0.02, fmt: 2 },
+    { k: 'y_filter', label: 'Y filter',  min: -30, max: 30, step: 0.5, fmt: 1, cls: 'f-y' },
+    { k: 'm_filter', label: 'M filter', min: -30, max: 30, step: 0.5, fmt: 1, cls: 'f-m' },
+    { k: 'preflash', label: 'Pre-flash', min: 0, max: 0.1, step: 0.001, fmt: 3 },
   ] },
   { title: 'Tone', rows: [
-    { k: 'contrast', label: 'Film gamma', min: 0.5, max: 1.6, step: 0.01, fmt: 2, tip: 'Scales the negative density curves (contrast).' },
-    { k: 'couplers', label: 'DIR couplers', min: 0, max: 2, step: 0.01, fmt: 2, tip: 'Inhibitor couplers: saturation and local contrast.' },
-    { k: 'saturation', label: 'Saturation', min: -100, max: 100, step: 1, fmt: 0, tip: 'Post-scan saturation.' },
+    { k: 'contrast', label: 'Film gamma', min: 0.5, max: 1.6, step: 0.01, fmt: 2 },
+    { k: 'couplers', label: 'DIR couplers', min: 0, max: 2, step: 0.01, fmt: 2 },
+    { k: 'saturation', label: 'Saturation', min: -100, max: 100, step: 1, fmt: 0 },
   ] },
   { title: 'Color wheels', custom: 'wheels' },
   { title: 'Grain & optics', rows: [
     { k: 'grain', type: 'check', label: 'Film grain' },
-    { k: 'grain_size', label: 'Grain size', min: 0.2, max: 4, step: 0.05, fmt: 2, tip: 'Silver-halide particle area relative to the stock ISO.' },
-    { k: 'format', type: 'format', label: 'Film format', tip: 'Bigger formats = finer grain and halation relative to the frame.' },
+    { k: 'grain_size', label: 'Grain size', min: 0.2, max: 4, step: 0.05, fmt: 2 },
+    { k: 'format', type: 'format', label: 'Film format' },
     { k: 'halation', label: 'Halation', min: 0, max: 5, step: 0.05, fmt: 2 },
-    { k: 'scatter', label: 'Scatter', min: 0, max: 5, step: 0.05, fmt: 2, tip: 'Light scattering inside the emulsion (softness).' },
+    { k: 'scatter', label: 'Scatter', min: 0, max: 5, step: 0.05, fmt: 2 },
     { k: 'sharpen', label: 'Scan sharpen', min: 0, max: 2, step: 0.05, fmt: 2 },
   ] },
   { title: 'Noise reduction', extra: 'noise', rows: [
     { k: 'nr_ai', type: 'check', label: 'AI denoise' },
-    { k: 'nr_ai_amount', label: 'AI amount', min: 0, max: 100, step: 1, fmt: 0, tip: 'How much of the brightness noise AI denoise removes. Color noise is always removed. Lower values keep a little natural texture.' },
-    { k: 'nr_luma', label: 'Luminance', min: 0, max: 100, step: 1, fmt: 0, tip: 'Manual noise reduction: smooths grainy brightness noise. Works with or without AI denoise.' },
-    { k: 'nr_detail', label: 'Detail', min: 0, max: 100, step: 1, fmt: 0, tip: 'How much fine texture Luminance leaves alone. Higher keeps more detail and more noise.' },
-    { k: 'nr_color', label: 'Color', min: 0, max: 100, step: 1, fmt: 0, tip: 'Manual noise reduction: removes colored speckles.' },
+    { k: 'nr_ai_amount', label: 'AI amount', min: 0, max: 100, step: 1, fmt: 0 },
+    { k: 'nr_luma', label: 'Luminance', min: 0, max: 100, step: 1, fmt: 0 },
+    { k: 'nr_detail', label: 'Detail', min: 0, max: 100, step: 1, fmt: 0 },
+    { k: 'nr_color', label: 'Color', min: 0, max: 100, step: 1, fmt: 0 },
   ] },
   { title: 'AI Remove', custom: 'heal' },
   { title: 'Crop & rotate', custom: 'crop' },
@@ -720,7 +721,7 @@ function buildControls() {
           opts = grp('Color', st.prints.filter((f) => !f.mono)) + grp('Black & white', st.prints.filter((f) => f.mono));
         }
         else opts = Object.entries(S.init.formats).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
-        row.innerHTML = `<label title="${r.tip || ''}">${r.label}</label><select>${opts}</select>`;
+        row.innerHTML = `<label>${r.label}</label><select>${opts}</select>`;
         const sel = $('select', row);
         sel.onchange = () => {
           if (r.type === 'film') {
@@ -741,7 +742,7 @@ function buildControls() {
         };
       } else {
         row.className = 'row';
-        row.innerHTML = `<label title="${(r.tip || '') + ' Double-click to reset.'}">${r.label}</label>
+        row.innerHTML = `<label>${r.label}</label>
           <input type="range" min="${r.min}" max="${r.max}" step="${r.step}" class="${r.cls || ''}">
           <input type="number" min="${r.min}" max="${r.max}" step="${r.step}">`;
         const rng = $('input[type=range]', row), num = $('input[type=number]', row);
@@ -801,10 +802,10 @@ function buildWheels(body) {
     return `rgb(${c.map((v) => Math.round(45 + 185 * (v - lo) / (hi - lo))).join(' ')}) ${i * 15}deg`;
   }).join(',');
   body.innerHTML = `<div class="wheels">${WHEELS.map(([k, label]) => `<div class="wheel" data-w="${k}">
-      <label title="Double-click to reset">${label}</label>
-      <div class="disc" title="Drag towards a color to add it. Hold Shift for finer moves. Double-click to reset the color." style="--ring: conic-gradient(${stops})"><i></i></div>
-      <input type="range" min="-100" max="100" step="1" title="${label} brightness. Double-click to reset.">
-      <input type="number" min="-100" max="100" step="1" title="${label} brightness"></div>`).join('')}</div>
+      <label>${label}</label>
+      <div class="disc" style="--ring: conic-gradient(${stops})"><i></i></div>
+      <input type="range" min="-100" max="100" step="1" aria-label="${label} brightness">
+      <input type="number" min="-100" max="100" step="1" aria-label="${label} brightness"></div>`).join('')}</div>
     <div class="tools"><button id="t-wheels-reset">Reset wheels</button></div>`;
   $('#t-wheels-reset', body).onclick = () => { WHEELS.forEach(([k]) => setParam(k, [0, 0, 0], { commit: false })); commitTxn(); };
   for (const el of $$('.wheel', body)) {
@@ -856,7 +857,7 @@ function noiseDialog() {
       <div class="nz-side"><div id="nz-map" title="Click to look at another part"><img src="${thumbUrl(im)}" alt="" draggable="false"><i></i></div>
         ${rows.map((r) => (r.type === 'check'
     ? `<label class="check" data-k="${r.k}"><input type="checkbox"> <span>${r.label}</span></label>`
-    : `<div class="row" data-k="${r.k}"><label title="${r.tip}">${r.label}</label><input type="range" min="0" max="100"><input type="number" min="0" max="100"></div>`)).join('')}
+    : `<div class="row" data-k="${r.k}"><label>${r.label}</label><input type="range" min="0" max="100"><input type="number" min="0" max="100"></div>`)).join('')}
         <div class="sub-note">Drag the photo to move around, and the line to compare. Film grain is left out here so you can see the noise itself.</div></div></div>
     <div class="actions"><div class="spacer"></div><button class="primary" data-a="ok">Done</button></div>`, (root, close) => {
     root.classList.add('nz-modal');
@@ -1242,11 +1243,13 @@ function setAdv(path, v, { commit = true } = {}) {
   const ids = targetIds(); if (!ids.length) return;
   beginTxn(ids);
   const m = /^(camera|enlarger)\.diffusion_filter\.(.+)$/.exec(path);
+  const chem = path.startsWith('print_render.density_curves_morph.') && 'print_render.density_curves_morph.active';
   for (const id of ids) {
     const s = img(id).settings; s.adv = { ...(s.adv || {}) };
     if (v === undefined) delete s.adv[path]; else s.adv[path] = deep(v);
-    // touching a filter's settings switches that filter on
+    // touching a filter's settings switches that filter on, and the same for print chemistry
     if (m && m[2] !== 'active' && v !== undefined) s.adv[`${m[1]}.diffusion_filter.active`] = true;
+    if (chem && path !== chem && v !== undefined) s.adv[chem] = true;
     markDirty(id);
   }
   if (commit) commitTxn();
@@ -1287,21 +1290,20 @@ function buildAdvanced(root) {
     for (const f of sec.fields) {
       advFields.set(f.path, f);
       const row = document.createElement('div'); row.className = 'row arow'; row.dataset.adv = f.path; row.dataset.tier = f.tier;
-      const tip = (f.tip || '').replace(/"/g, '&quot;') + ' Double-click the name to reset.';
       if (f.kind === 'bool') {
         row.classList.add('full');
-        row.innerHTML = `<span></span><label class="check" title="${tip}"><input type="checkbox"> <span>${f.label}</span></label>`;
+        row.innerHTML = `<span></span><label class="check"><input type="checkbox"> <span>${f.label}</span></label>`;
         const cb = $('input', row); cb.onchange = () => setAdv(f.path, cb.checked);
         $('label', row).addEventListener('dblclick', (ev) => { ev.preventDefault(); setAdv(f.path, undefined); });
       } else if (f.kind === 'enum') {
         row.classList.add('full');
-        row.innerHTML = `<label title="${tip}">${f.label}</label><select>${(f.choices || []).map((c) => `<option value="${c}">${FAMILY_NAMES[c] || c}</option>`).join('')}</select>`;
+        row.innerHTML = `<label>${f.label}</label><select>${(f.choices || []).map((c) => `<option value="${c}">${FAMILY_NAMES[c] || c}</option>`).join('')}</select>`;
         const sel = $('select', row); sel.onchange = () => setAdv(f.path, sel.value);
         $('label', row).addEventListener('dblclick', () => setAdv(f.path, undefined));
       } else if (f.kind === 'vec') {
         row.classList.add('vec');
         const names = f.n === 3 ? ['R', 'G', 'B'] : f.n === 2 ? ['a', 'b'] : [];
-        row.innerHTML = `<label title="${tip}">${f.label}</label><div class="vecin">${Array.from({ length: f.n }, (_, i) => `<input type="number" step="${f.step}" min="${f.min}" title="${names[i] || i}">`).join('')}</div>`;
+        row.innerHTML = `<label>${f.label}</label><div class="vecin">${Array.from({ length: f.n }, (_, i) => `<input type="number" step="${f.step}" min="${f.min}" title="${names[i] || i}">`).join('')}</div>`;
         $$('input', row).forEach((inp) => (inp.onchange = () => {
           const cur = advValue(img(S.active).settings, f.path) || [];
           const v = $$('input', row).map((x, i) => (x.value === '' ? cur[i] : +x.value));
@@ -1309,7 +1311,7 @@ function buildAdvanced(root) {
         }));
         $('label', row).addEventListener('dblclick', () => setAdv(f.path, undefined));
       } else {
-        row.innerHTML = `<label title="${tip}">${f.label}</label>
+        row.innerHTML = `<label>${f.label}</label>
           <input type="range" min="${f.min}" max="${f.max}" step="${f.step}">
           <input type="number" min="${f.min}" step="${f.step}">`;
         const rng = $('input[type=range]', row), num = $('input[type=number]', row);
@@ -1859,6 +1861,7 @@ function helpDialog() {
   const k = (a, b) => `<span><kbd>${a}</kbd></span><span>${b}</span>`;
   const m = isMac ? '⌘' : 'Ctrl+';
   modal(`<div class="about"><img src="/static/AppIcon.png" alt=""><div><b>Foxden</b><span>A photo editor by Fox Grove Films</span></div></div>
+    <label class="check" style="margin-bottom:14px"><input type="checkbox" id="tips-on" ${Tips.on ? 'checked' : ''}> Describe settings when I rest the mouse on them</label>
     <h2>Keyboard shortcuts</h2><div class="keys">
     ${k('G / D', 'Library / Develop')}${k('← →  ↑ ↓', 'Previous / next photo (⇧ extends selection)')}
     ${k('0 – 5', 'Star rating')}${k('P / X / U', 'Pick / reject / unflag')}
@@ -1876,7 +1879,8 @@ function helpDialog() {
     ${k('Z / Space', 'Zoom to the eyes')}${k('F', 'Next face, zoomed in')}${k(m + 'Z', 'Undo a mark')}</div>
     <div class="note" style="margin-top:12px">Editing is live on the GPU using a 3D LUT baked from the spektrafilm model (exact color). When you stop for a moment, the full physical simulation (real grain, halation, coupler diffusion) renders in the background and replaces the preview.</div>
     <div class="actions"><span class="up-ver" style="margin:0">Version ${S.init.version}</span><button data-a="up">Check for updates</button><button data-a="tour">Take the tour</button><div class="spacer"></div><button class="primary" data-a="ok">Close</button></div>`,
-  (root, close) => { $('[data-a=ok]', root).onclick = close; $('[data-a=up]', root).onclick = () => { close(); checkUpdates(true); };
+  (root, close) => { $('#tips-on', root).onchange = (e) => Tips.set(e.target.checked);
+    $('[data-a=ok]', root).onclick = close; $('[data-a=up]', root).onclick = () => { close(); checkUpdates(true); };
     $('[data-a=tour]', root).onclick = () => { close(); startTour(); }; });
 }
 
@@ -1893,7 +1897,7 @@ const TOUR_STEPS = [
   { el: '.filters', title: 'Rate and filter', text: 'Press 1 to 5 to give a photo stars, P to pick it and X to reject it. These menus then show only the photos you want, like 4 stars and up.' },
   { el: '#left .panel:first-child', title: 'Edit many photos at once', text: 'Copy the look of one photo and Paste it onto all the selected ones. Sync… lets you choose which settings to share.' },
   { el: '#left .panel.grow', title: 'Presets', text: 'Hover over a preset to preview it on your photo, and click to apply it. The ＋ button saves your current look as a new preset.' },
-  { el: '#right', title: 'Editing controls', text: 'Film stock, exposure, colour, grain and more. Every change is saved automatically. ⌘Z undoes, and the \\ key shows before and after. In Develop, press Q to paint away anything with AI Remove.' },
+  { el: '#right', title: 'Editing controls', text: 'Film stock, exposure, colour, grain and more. Rest the mouse on any setting to see what it does. Every change is saved automatically. ⌘Z undoes, and the \\ key shows before and after. In Develop, press Q to paint away anything with AI Remove.' },
   { el: '#controls .wheels', title: 'New: Color wheels', text: 'Tint the shadows, midtones and highlights separately. Drag a wheel towards a color to add it, and use the slider under it to make that range brighter or darker. Double-click a wheel to reset it.' },
   { el: '#controls .noise-tools', title: 'New: Noise reduction', text: 'Turn on AI denoise to clean up grainy high-ISO photos. It runs on your Mac, for free. Or use the manual sliders. “Compare at 100%” shows before and after at full size.' },
   { el: '#btn-export', title: 'Export', text: 'Save finished photos as JPEG, TIFF or PNG (⌘⇧E). Exports run in the background while you keep working.' },

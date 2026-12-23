@@ -42,6 +42,11 @@ The server answers only the app's own page (`_from_app`).
 on the graphics chip through onnxruntime's CoreML, checks itself against the processor, and falls back to it. Raise
 `AI_VERSION` if its result changes, and `COREML_CACHE_KEY` (in the script) if the model does. Thumbnails skip it.
 
+## Hover descriptions
+`app/static/tips.js` holds the plain-language text shown when the mouse rests on a setting, button or film. Any new
+setting, button or film stock needs an entry there. Check which way a slider goes against the engine before writing it.
+The switch is in the ? window.
+
 ## First-launch tour
 `TOUR_VERSION` in `app/static/app.js` controls the welcome tour. The owner wants it to pop up again after
 updates with major changes: for such an update, update `TOUR_STEPS` and raise `TOUR_VERSION` by one.
