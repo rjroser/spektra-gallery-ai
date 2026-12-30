@@ -38,6 +38,7 @@ import engine  # noqa: E402
 import feedback  # noqa: E402
 import flux  # noqa: E402
 import gemini  # noqa: E402
+import report  # noqa: E402
 import updater  # noqa: E402
 import workers  # noqa: E402
 
@@ -654,6 +655,7 @@ class App:
         self.queue_thumb(iid)
 
     def _import_failed(self, cat: Catalog, iid: str, msg: str):
+        report.note("Photo not prepared", f"{cat.images[iid]['name']}: {msg}")
         cat.images[iid]["status"] = "error"
         cat.images[iid]["error"] = msg
         cat.mark()
@@ -1252,6 +1254,7 @@ class Exporter:
             job["failed"] += 1
         else:
             it.update(status="error", error=error)
+            report.note("Export failed", error)
             job["failed"] += 1
         if job["done"] + job["failed"] >= job["total"]:
             job["finished"] = time.time()
@@ -1287,7 +1290,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _json(self, obj, code=200):
+    def _json(self, obj, code=200, noted=False):
+        if code == 400 and not noted:   # for bug reports; exceptions are in the log already
+            report.note(f"{self.path} refused", obj.get("error"))
         self._send(code, json.dumps(obj).encode())
 
     def _body(self):
@@ -1321,7 +1326,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
-            self._json({"error": str(e)}, 500)
+            self._json({"error": str(e)}, 500, noted=True)
 
     def do_POST(self):
         try:
@@ -1331,7 +1336,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
-            self._json({"error": str(e)}, 400)
+            self._json({"error": str(e)}, 400, noted=True)
 
     def _get(self):
         app = APPSTATE
@@ -1359,8 +1364,7 @@ class Handler(BaseHTTPRequestHandler):
                 "max_export_workers": max_export_workers(),
                 "catalog": self._catalog_payload(cat) if cat else None,
                 "seq": app.seq, "version": UPDATER.current,
-                "feedback": {"details": feedback.details(UPDATER.current), "kinds": feedback.KINDS,
-                             "max": feedback.MAX_MESSAGE} if feedback.available() else None,
+                "feedback": {"max": feedback.MAX_MESSAGE} if feedback.available() else None,
                 "tour_seen": int(app.prefs.data.get("tour_seen", 0)),   # newest tour version seen, 0 = none
             })
         if path == "/api/poll":
@@ -1479,6 +1483,11 @@ class Handler(BaseHTTPRequestHandler):
             if app.cull_import and not app.cull_import.finished:
                 return self._json({"error": "Photos are still being copied. Restart when that finishes."}, 400)
             restart_app(app)
+            return self._json({"ok": True})
+        if path == "/api/report":         # what a bug report would send, to be shown first
+            return self._json(report.build(UPDATER.current, body, app, engine.DEFAULTS))
+        if path == "/api/page-error":     # something went wrong in the window itself
+            report.note("Window error", body.get("message", ""))
             return self._json({"ok": True})
         if path == "/api/feedback":
             try:
@@ -1733,6 +1742,7 @@ def main():
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--window", action="store_true", help="open in a native app window instead of the browser")
     args = ap.parse_args()
+    report.start_log()
     import socket
     import urllib.request
     port = args.port

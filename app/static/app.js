@@ -18,6 +18,16 @@ const api = {
   async postJSON(url, body) { return (await api.post(url, body)).json(); },
 };
 
+// Errors in the window go to the app's log, for bug reports. A repeated one is noted once.
+const notedErrors = new Set();
+function noteError(e) {
+  const msg = e && e.stack ? (e.stack.includes(e.message) ? e.stack : `${e.name}: ${e.message}\n${e.stack}`) : String((e && e.message) || e);
+  if (notedErrors.has(msg) || notedErrors.size >= 30) return;
+  notedErrors.add(msg); api.post('/api/page-error', { message: msg }).catch(() => {});
+}
+window.addEventListener('error', (e) => noteError(e.error || e.message));
+window.addEventListener('unhandledrejection', (e) => noteError(e.reason));
+
 // ------------------------------------------------------------------ state
 const S = {
   init: null, consts: null,
@@ -446,7 +456,7 @@ async function fetchLut() {
     while (lutCache.size > 40) { const [k, v] = lutCache.entries().next().value; if (v === R.lut) break; R.del(v); lutCache.delete(k); }
     const cur = displaySettings();
     if (cur && lookKey(cur) === want.key) { R.lut = t; currentLutKey = want.key; requestRender(); }
-  } catch (e) { console.error(e); toast('LUT error: ' + e.message); }
+  } catch (e) { console.error(e); noteError(e); toast('LUT error: ' + e.message); }
   lutInflight = null;
   if (lutWanted) fetchLut(); else { const cur = displaySettings(); if (cur) ensureLut(cur); updateBadge(); }
 }
@@ -2152,45 +2162,71 @@ function setupKeys() {
 }
 
 // ------------------------------------------------------------------ feedback
-// Sent by the app to the owner's private form (app/feedback.py). What was typed is kept until it has been sent,
-// so closing the window or losing the connection never loses it.
-let feedbackDraft = {};
+// Bug reports and feature requests, sent by the app to the owner's private form (app/feedback.py). A bug report brings
+// a technical report (app/report.py) that can be read here first. What was typed is kept until it has been sent, so
+// closing the window or losing the connection never loses it.
+const FB_KINDS = {
+  bug: { tab: 'Report a bug', hint: 'What went wrong, and what were you doing just before?', send: 'Send report' },
+  feature: { tab: 'Request a feature', hint: 'What would you like Foxden to do? What would it help you with?', send: 'Send request' },
+};
+const feedbackDraft = { kind: 'bug', contact: '', attach: true, bug: '', feature: '' };
+function graphicsName() {
+  try { const gl = R.gl, x = gl.getExtension('WEBGL_debug_renderer_info'); return gl.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : gl.RENDERER) + (gl.isContextLost() ? ' (LOST)' : ''); }
+  catch { return 'none'; }
+}
 function feedbackDialog() {
   const f = S.init.feedback; if (!f) return;
   const d = feedbackDraft;
-  modal(`<h2>Send feedback</h2>
-    <div class="seg" id="fb-kind">${f.kinds.map((k) => `<button data-k="${esc_(k)}">${esc_(k)}</button>`).join('')}</div>
-    <textarea id="fb-text" rows="7" maxlength="${f.max}" aria-label="Your feedback"></textarea>
+  let rep = null;   // { id, text }: exactly what is shown is what is sent
+  const loading = api.postJSON('/api/report', { view: S.view, photo: S.active, window: `${innerWidth}×${innerHeight}`, gpu: graphicsName() })
+    .then((r) => { rep = r; }).catch(() => {});
+  modal(`<h2>Feedback</h2>
+    <div class="seg" id="fb-kind">${Object.entries(FB_KINDS).map(([k, v]) => `<button data-k="${k}">${v.tab}</button>`).join('')}</div>
+    <textarea id="fb-text" rows="6" maxlength="${f.max}" aria-label="Your message"></textarea>
     <input type="text" id="fb-contact" maxlength="200" placeholder="Your name or email, if you'd like a reply (optional)" aria-label="Your name or email (optional)">
-    <label class="check"><input type="checkbox" id="fb-details"> Include app and Mac details</label>
-    <div class="note">${esc_(f.details)}. Your photos and file names are never sent.</div>
+    <div id="fb-report">
+      <label class="check"><input type="checkbox" id="fb-attach"> Include a technical report, so it can be fixed faster</label>
+      <div class="note">Recent errors, your Mac's model and the settings of the open photo. Photos are never sent, and names of files, folders and people are taken out.</div>
+      <details id="fb-see"><summary>See exactly what is sent</summary><pre id="fb-pre" tabindex="0">One moment…</pre></details>
+    </div>
+    <div class="note" id="fb-ver">Foxden's version number (${esc_(S.init.version)}) is sent along.</div>
     <p id="fb-msg" class="hidden" role="alert"></p>
     <div class="actions"><button class="hidden" id="fb-web">Open in browser</button><div class="spacer"></div><button id="fb-cancel">Cancel</button><button class="primary" id="fb-send">Send</button></div>`, (m, close) => {
-    const text = $('#fb-text', m), contact = $('#fb-contact', m), details = $('#fb-details', m), go = $('#fb-send', m);
-    const hints = ['What would you like Foxden to do?', 'What happened, and what were you doing just before?', "What's on your mind?"];
-    const setKind = (k) => {
-      d.kind = k; text.placeholder = hints[f.kinds.indexOf(k)] || '';
-      $$('#fb-kind button', m).forEach((b) => { b.classList.toggle('on', b.dataset.k === k); b.setAttribute('aria-pressed', b.dataset.k === k); });
-    };
+    const text = $('#fb-text', m), contact = $('#fb-contact', m), attach = $('#fb-attach', m), go = $('#fb-send', m);
+    const inputs = [text, contact, attach, ...$$('#fb-kind button', m)];
     const ready = () => { go.disabled = !text.value.trim(); };
-    text.value = d.message || ''; contact.value = d.contact || ''; details.checked = d.details !== false;
-    setKind(d.kind || f.kinds[0]); ready();
-    $$('#fb-kind button', m).forEach((b) => (b.onclick = () => { setKind(b.dataset.k); text.focus(); }));
-    text.oninput = () => { d.message = text.value; ready(); };
+    const sync = () => {
+      const k = FB_KINDS[d.kind];
+      text.placeholder = k.hint; text.value = d[d.kind]; go.textContent = k.send;
+      $('#fb-report', m).classList.toggle('hidden', d.kind !== 'bug'); $('#fb-see', m).classList.toggle('hidden', !d.attach);
+      $('#fb-ver', m).classList.toggle('hidden', d.kind === 'bug' && d.attach);
+      $$('#fb-kind button', m).forEach((b) => { b.classList.toggle('on', b.dataset.k === d.kind); b.setAttribute('aria-pressed', b.dataset.k === d.kind); });
+      ready();
+    };
+    const body = async () => {
+      const bug = d.kind === 'bug' && d.attach;
+      if (bug) await loading;
+      return { kind: d.kind, message: d[d.kind], contact: d.contact, report: bug && rep ? rep.text : '' };
+    };
+    contact.value = d.contact; attach.checked = d.attach; sync();
+    loading.then(() => { $('#fb-pre', m).textContent = rep ? rep.text : 'The report could not be made. Your message can still be sent.'; });
+    $$('#fb-kind button', m).forEach((b) => (b.onclick = () => { d.kind = b.dataset.k; sync(); text.focus(); }));
+    text.oninput = () => { d[d.kind] = text.value; ready(); };
     contact.oninput = () => { d.contact = contact.value; };
-    details.onchange = () => { d.details = details.checked; };
+    attach.onchange = () => { d.attach = attach.checked; sync(); };
     $('#fb-cancel', m).onclick = close;
-    $('#fb-web', m).onclick = () => api.postJSON('/api/feedback', { ...d, browser: true }).catch((e) => toast(e.message, 3500));
+    $('#fb-web', m).onclick = async () => api.postJSON('/api/feedback', { ...(await body()), browser: true }).catch((e) => toast(e.message, 3500));
     go.onclick = async () => {
-      go.disabled = true; go.textContent = 'Sending…'; text.disabled = contact.disabled = true;
+      go.disabled = true; go.textContent = 'Sending…'; inputs.forEach((x) => (x.disabled = true));
       try {
-        await api.postJSON('/api/feedback', d);
-        feedbackDraft = { contact: d.contact, details: d.details };
-        close(); toast('Thank you! Your feedback was sent.', 3500);
+        const b = await body();
+        await api.postJSON('/api/feedback', b);
+        d[d.kind] = ''; close();
+        toast(d.kind === 'feature' ? 'Thank you! Your request was sent.' : `Thank you! Your report was sent${b.report ? ` (${rep.id})` : ''}.`, 5000);
       } catch (e) {
+        inputs.forEach((x) => (x.disabled = false)); ready(); go.textContent = 'Try again';
         $('#fb-msg', m).textContent = `${e.message} What you wrote is still here.`;
         $('#fb-msg', m).classList.remove('hidden'); $('#fb-web', m).classList.remove('hidden');
-        go.textContent = 'Try again'; text.disabled = contact.disabled = false; ready();
       }
     };
     text.focus();
