@@ -255,7 +255,9 @@ def build(version: str, page: dict | None = None, app=None, defaults: dict | Non
     # only the last few times the app was open: older errors are from older versions
     starts = [i for i, x in enumerate(log) if re.match(r"Foxden \d", x)]
     log = log[starts[-3]:] if len(starts) >= 3 else log
-    log = [x for x in log if not re.fullmatch(r"\s+[~^\s.]*[~^]+[~^\s]*", x)]   # Python's underlining: only takes room
+    # Python's underlining and its harmless note at every quit only take room
+    log = [x for x in log if not re.fullmatch(r"\s+[~^\s.]*[~^]+[~^\s]*|\s+warnings\.warn\(", x)
+           and "UserWarning: resource_tracker:" not in x]
     groups: dict[str, dict] = collections.OrderedDict()
     for p in reversed(problems("\n".join(log))):
         g = groups.setdefault(p["code"], {**p, "count": 0})
