@@ -17,8 +17,8 @@ import report
 # From the form's "Get pre-filled link": the long id in its address, and the entry.NUMBER of each question.
 # All four questions are text questions (Message and Report are Paragraph), and the form must not require signing in.
 # While FORM_ID is empty, the app hides its Feedback button.
-FORM_ID = ""
-ENTRIES = {"kind": "", "message": "", "contact": "", "report": ""}
+FORM_ID = "1FAIpQLSefrNx-UFvqVANYfIJEdhLlVPwtuNmxYDxxNvBCaTcEMO2VWw"
+ENTRIES = {"kind": "1291074467", "message": "1561904416", "contact": "298381094", "report": "413061315"}
 FORM_URL = os.environ.get("SPEKTRA_FEEDBACK_URL") or (
     f"https://docs.google.com/forms/d/e/{FORM_ID}" if FORM_ID else "")
 
