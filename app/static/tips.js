@@ -193,6 +193,7 @@ const TIP_BUTTONS = [
   ['#f-flag', 'Flag filter', 'Show only the photos you picked or rejected, or hide the rejected ones. Press P to pick a photo and X to reject it.'],
   ['#f-text', 'Filter by name', 'Type part of a file name to show only the photos that match.'],
   ['#btn-export', 'Export', 'Save finished copies of your photos as JPEG, TIFF or PNG. Your originals are never changed.', '⌘⇧E'],
+  ['#btn-feedback', 'Feedback', 'Report something that went wrong, or ask for a new feature.'],
   ['#btn-help', 'Help', 'Every keyboard shortcut, the tour, updates, and the switch for these descriptions.', '?'],
   ['#b-copy', 'Copy', 'Copies the look of the photo you are on. Crops and AI removals are left out. Press ⌘⇧C to choose what to copy.', '⌘C'],
   ['#b-paste', 'Paste', 'Puts the copied look on every selected photo.', '⌘V'],

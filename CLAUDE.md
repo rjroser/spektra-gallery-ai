@@ -30,6 +30,18 @@ models are small, use the onnxruntime already in the .app, and ship inside norma
 (`publish.py` leaves out folders named `models`). A folder's catalog may have an `include` list: only those photos are
 shown. Photos already prepared, edited or marked must never be dropped from it.
 
+## Feedback and bug reports
+The Feedback button sends bug reports and feature requests to the owner's private Google Form (`app/feedback.py`), so
+nobody needs an account and no email address is in this public repository. The button is hidden while `FORM_ID` is empty.
+Changing the form's questions changes their entry numbers. To test, point `SPEKTRA_FEEDBACK_URL` at a local server that
+answers `/formResponse`, and `SPEKTRA_LOG` at a log file.
+
+A bug report carries a text made by `app/report.py` from the end of the app's log. To read one: "Newest" is the last
+error; each error has a 4-character code made from its kind and place, so the same bug has the same code in every
+report; line numbers are for the version under "App"; "Settings" is what differs from `engine.DEFAULTS`, as JSON.
+`hide()` takes out names, paths and keys, and the window shows the exact text. New log lines may hold a file name, but
+never a key or a prompt. Report problems that aren't exceptions with `report.note()`.
+
 ## Saving edits
 The page saves one batch at a time (`flushSaves`) and names the folder it belongs to, because an import opens another
 folder by itself. Call `leaveFolder()` before loading a different one. A catalog's `missing` holds the edits of photos
